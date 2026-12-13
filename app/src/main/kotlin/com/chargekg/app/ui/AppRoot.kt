@@ -83,6 +83,9 @@ private const val STATION_ZOOM = 16.0
  */
 private const val LIVE_ZOOM = 15.0
 
+/** Запрос доступа к месту уже показывали. */
+private const val KEY_GEO_ASKED = "geo_asked"
+
 /** Ждём, пока карта остановится: за один жест событий приходят сотни. */
 private const val CAMERA_IDLE_MS = 700L
 
@@ -172,6 +175,34 @@ fun AppRoot(viewModel: MainViewModel) {
         }
     }
 
+    // Отдельный файл настроек не попадает в резервную копию: на новом телефоне
+    // доступа ещё нет, и спросить там нужно заново.
+    val uiPrefs = remember { context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE) }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { granted ->
+        // Пустой ответ — запрос прервали поворотом экрана, а не отказали.
+        if (granted.isEmpty()) return@rememberLauncherForActivityResult
+        uiPrefs.edit().putBoolean(KEY_GEO_ASKED, true).apply()
+        if (granted.values.any { it }) {
+            // Открытая по ссылке станция важнее: карта уже стоит на ней.
+            locate(silent = false, move = viewModel.selected.value == null)
+        } else {
+            Toast.makeText(context, R.string.geo_denied, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun askPermission() = permissionLauncher.launch(
+        arrayOf(
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        )
+    )
+
+    val requestLocation: () -> Unit = {
+        if (hasLocationPermission(context)) locate(silent = false) else askPermission()
+    }
+
     // Запуск: если доступ к месту уже есть, карта сразу встаёт над человеком.
     // Последнее известное место — мгновенно, свежая точка уточняет позже.
     // Раньше приложение открывало весь Бишкек и ждало нажатия кнопки.
@@ -183,7 +214,12 @@ fun AppRoot(viewModel: MainViewModel) {
         autoCentered = true
         val last = lastKnownLocation(context)
         viewModel.sayHello(last)
-        if (!hasLocationPermission(context)) return@LaunchedEffect
+        if (!hasLocationPermission(context)) {
+            // Сами спрашиваем один раз: отказавшемуся вопрос при каждом запуске
+            // только мешал бы. Передумает — кнопка места спросит снова.
+            if (!uiPrefs.getBoolean(KEY_GEO_ASKED, false)) askPermission()
+            return@LaunchedEffect
+        }
         // Deep link на станцию важнее: карта уже едет к ней.
         val followMe = viewModel.selected.value == null
         last?.let {
@@ -194,26 +230,6 @@ fun AppRoot(viewModel: MainViewModel) {
             }
         }
         locate(silent = true, move = followMe)
-    }
-
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { granted ->
-        if (granted.values.any { it }) {
-            locate(silent = false)
-        } else {
-            Toast.makeText(context, R.string.geo_denied, Toast.LENGTH_LONG).show()
-        }
-    }
-
-    val requestLocation: () -> Unit = {
-        if (hasLocationPermission(context)) locate(silent = false)
-        else permissionLauncher.launch(
-            arrayOf(
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-                Manifest.permission.ACCESS_FINE_LOCATION,
-            )
-        )
     }
 
     // Счётчик движений карты. Не состояние Compose: иначе весь экран
