@@ -1,22 +1,35 @@
 package com.chargekg.app.data
 
 import com.chargekg.app.domain.Filters
+import com.chargekg.app.pb.ConnectorReport
+import com.chargekg.app.pb.ConnectorState
+import com.chargekg.app.pb.HelloRequest
+import com.chargekg.app.pb.HelloResponse
+import com.chargekg.app.pb.NetworkReport
+import com.chargekg.app.pb.ReportRequest
+import com.google.protobuf.MessageLite
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okio.Buffer
+import okio.GzipSink
+import okio.buffer
 import java.io.IOException
 
 /** Ответ на условный запрос: либо новые данные, либо «не изменилось». */
 sealed interface StationsFetch {
-    data class Fresh(val body: String, val etag: String?) : StationsFetch
+    class Fresh(val body: ByteArray, val etag: String?) : StationsFetch
     data object NotModified : StationsFetch
 }
 
 sealed interface StatusFetch {
-    data class Fresh(val body: String, val etag: String?) : StatusFetch
+    class Fresh(val body: ByteArray, val etag: String?) : StatusFetch
     data object NotModified : StatusFetch
 
     /**
@@ -30,15 +43,12 @@ sealed interface StatusFetch {
 class ApiException(message: String) : IOException(message)
 
 /**
- * Клиент ChargeKG API. Все вызовы — GET, авторизации нет.
+ * Клиент ChargeKG API v2: запросы и ответы — protobuf, авторизации нет.
+ * Договор — `charge-server/proto/chargekg/v2/chargekg.proto`, классы `pb`
+ * создаёт `scripts/proto.sh` из charge-main.
  *
- * Список станций берётся ТОЛЬКО беспараметрическим `/v1/stations`. Это
- * принципиально: сервер держит готовый слепок в памяти сразу в двух видах —
- * обычном и gzip — и отдаёт его байтами вместе с ETag. Любой параметр
- * (`network`, `since`) уводит запрос на сборку из базы, где нет ни ETag, ни
- * сжатия. Дельта по `since` вдобавок бесполезна: условие отбора смотрит на
- * время обновления занятости, а оно меняется у всех станций каждый цикл
- * синхронизации. Фильтрация по сети делается на устройстве.
+ * Список станций берётся без параметров: сервер держит готовый слепок в памяти
+ * и отдаёт его байтами вместе с ETag. Фильтрация делается на устройстве.
  */
 class ChargeApi(
     private val client: OkHttpClient,
@@ -47,40 +57,22 @@ class ChargeApi(
     constructor(client: OkHttpClient, baseUrl: String) : this(client, baseUrl.toHttpUrl())
 
     suspend fun stations(etag: String?): StationsFetch = withContext(Dispatchers.IO) {
-        val url = baseUrl.newBuilder().addPathSegments("v1/stations").build()
-        val builder = Request.Builder().url(url)
-        if (!etag.isNullOrEmpty()) builder.header("If-None-Match", etag)
-
-        client.newCall(builder.build()).execute().use { response ->
-            when {
-                response.code == 304 -> StationsFetch.NotModified
-                response.isSuccessful -> StationsFetch.Fresh(
-                    body = response.body?.string().orEmpty(),
-                    etag = response.header("ETag"),
-                )
-                else -> throw ApiException(errorText(response.code, response.body?.string()))
-            }
+        client.newCall(conditional("stations", etag)).execute().use { response ->
+            if (response.code == 304) StationsFetch.NotModified
+            else StationsFetch.Fresh(response.proto(), response.header("ETag"))
         }
     }
 
     /**
      * Только занятость: между циклами синхронизации меняется лишь она, а весит
-     * ответ в восемь с лишним раз меньше полного списка.
+     * ответ в несколько раз меньше полного списка.
      */
     suspend fun status(etag: String?): StatusFetch = withContext(Dispatchers.IO) {
-        val url = baseUrl.newBuilder().addPathSegments("v1/status").build()
-        val builder = Request.Builder().url(url)
-        if (!etag.isNullOrEmpty()) builder.header("If-None-Match", etag)
-
-        client.newCall(builder.build()).execute().use { response ->
-            when {
-                response.code == 304 -> StatusFetch.NotModified
-                response.code == 404 -> StatusFetch.Unsupported
-                response.isSuccessful -> StatusFetch.Fresh(
-                    body = response.body?.string().orEmpty(),
-                    etag = response.header("ETag"),
-                )
-                else -> throw ApiException(errorText(response.code, response.body?.string()))
+        client.newCall(conditional("status", etag)).execute().use { response ->
+            when (response.code) {
+                304 -> StatusFetch.NotModified
+                404 -> StatusFetch.Unsupported
+                else -> StatusFetch.Fresh(response.proto(), response.header("ETag"))
             }
         }
     }
@@ -91,35 +83,89 @@ class ChargeApi(
         filters: Filters,
         limit: Int = 10,
     ): NearestResult = withContext(Dispatchers.IO) {
-        val url = baseUrl.newBuilder()
-            .addPathSegments("v1/nearest")
+        val url = url("nearest")
             .addQueryParameter("lat", lat.toString())
             .addQueryParameter("lng", lng.toString())
             .addQueryParameter("limit", limit.toString())
             .apply { filters.toQuery().forEach { (k, v) -> addQueryParameter(k, v) } }
             .build()
-
-        client.newCall(Request.Builder().url(url).build()).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw ApiException(errorText(response.code, response.body?.string()))
-            }
-            parseNearest(response.body?.string().orEmpty())
-        }
+        client.newCall(Request.Builder().url(url).build()).execute().use { parseNearest(it.proto()) }
     }
 
     suspend fun meta(): Meta = withContext(Dispatchers.IO) {
-        val url = baseUrl.newBuilder().addPathSegments("v1/meta").build()
-        client.newCall(Request.Builder().url(url).build()).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw ApiException(errorText(response.code, response.body?.string()))
+        client.newCall(Request.Builder().url(url("meta").build()).build()).execute()
+            .use { parseMeta(it.proto()) }
+    }
+
+    /** Сообщить об этой установке; true — сервер видит её впервые. */
+    suspend fun hello(request: HelloRequest): Boolean = withContext(Dispatchers.IO) {
+        HelloResponse.parseFrom(post("hello", request)).isNew
+    }
+
+    /** Поделиться занятостью, полученной от самих сетей. */
+    suspend fun report(installId: String, reports: List<LiveReport>, now: Long) {
+        withContext(Dispatchers.IO) {
+            val request = ReportRequest.newBuilder().setInstallId(installId)
+            for (report in reports) {
+                val network = NetworkReport.newBuilder()
+                    .setNetwork(report.network.id)
+                    .setAgeMs((now - report.at).toInt())
+                for (port in report.ports) {
+                    network.addConnectors(
+                        ConnectorReport.newBuilder()
+                            .setId(port.id).setRawStatus(port.raw).setState(port.state.toProto())
+                    )
+                }
+                request.addNetworks(network)
             }
-            parseMeta(response.body?.string().orEmpty())
+            post("reports", request.build())
         }
     }
 
-    /** Сервер объясняет ошибку по-русски в теле — показываем это, а не голый код. */
-    private fun errorText(code: Int, body: String?): String {
-        val message = body?.let { parseErrorMessage(it) }.orEmpty()
-        return if (message.isNotEmpty()) message else "HTTP $code"
+    private fun url(path: String) = baseUrl.newBuilder().addPathSegments("v2/$path")
+
+    private fun conditional(path: String, etag: String?): Request =
+        Request.Builder().url(url(path).build())
+            .apply { if (!etag.isNullOrEmpty()) header("If-None-Match", etag) }
+            .build()
+
+    private fun post(path: String, message: MessageLite): ByteArray {
+        val packed = Buffer()
+        GzipSink(packed).buffer().use { it.write(message.toByteArray()) }
+        val request = Request.Builder().url(url(path).build())
+            .header("Content-Encoding", "gzip")
+            .post(packed.readByteString().toRequestBody(PROTO.toMediaType()))
+            .build()
+        return client.newCall(request).execute().use { it.proto() }
+    }
+
+    /**
+     * Тело ответа, если это действительно наш protobuf.
+     *
+     * Тип проверяется обязательно: портал Wi-Fi в кафе отвечает своей
+     * страницей с кодом 200, а protobuf, в отличие от JSON, может принять
+     * чужие байты за сообщение с незнакомыми полями.
+     */
+    private fun Response.proto(): ByteArray {
+        val bytes = body?.bytes() ?: ByteArray(0)
+        val ours = header("Content-Type")?.startsWith(PROTO) == true
+        if (!isSuccessful) {
+            // Сервер объясняет ошибку по-русски в теле — показываем это, а не
+            // голый код.
+            val message = if (ours) parseErrorMessage(bytes) else ""
+            throw ApiException(message.ifEmpty { "HTTP $code" })
+        }
+        if (!ours) throw IOException("ответ не protobuf: ${header("Content-Type")}")
+        return bytes
+    }
+
+    private fun PortState.toProto() = when (this) {
+        PortState.FREE -> ConnectorState.CONNECTOR_STATE_FREE
+        PortState.BUSY -> ConnectorState.CONNECTOR_STATE_BUSY
+        PortState.OFFLINE -> ConnectorState.CONNECTOR_STATE_OFFLINE
+    }
+
+    private companion object {
+        const val PROTO = "application/x-protobuf"
     }
 }

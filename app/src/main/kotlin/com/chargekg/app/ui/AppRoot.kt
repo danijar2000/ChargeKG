@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,16 +43,25 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.chargekg.app.R
 import com.chargekg.app.container
 import com.chargekg.app.data.DataOrigin
 import com.chargekg.app.data.LoadError
+import com.chargekg.app.domain.GROUP_DIAMETER_M
+import com.chargekg.app.domain.SPLIT_ZOOM
+import com.chargekg.app.domain.distanceM
 import com.chargekg.app.update.UpdateChecker
 import com.chargekg.app.util.getLocationOnce
 import com.chargekg.app.util.hasLocationPermission
 import com.chargekg.app.util.lastKnownLocation
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.util.TileSystem
@@ -62,8 +72,19 @@ private enum class Panel { NONE, STATION, NEAREST, FILTERS, SETTINGS, ABOUT }
 /** Зум «вокруг меня»: видно свой район и ближайшие зарядки, а не весь город. */
 private const val ME_ZOOM = 15.0
 
-/** Зум выбранной станции: метка отдельная, не в группе. */
+/** Зум выбранной станции: видно её и соседние улицы. */
 private const val STATION_ZOOM = 16.0
+
+/**
+ * С этого зума приложение само спрашивает занятость у сетей. На экране тогда
+ * один район, то есть человек выбирает, куда ехать, — здесь пять минут
+ * отставания сервера уже важны. Раньше незачем: при виде на весь город
+ * отдельные порты никто не разглядывает, а запросов ушло бы впятеро больше.
+ */
+private const val LIVE_ZOOM = 15.0
+
+/** Ждём, пока карта остановится: за один жест событий приходят сотни. */
+private const val CAMERA_IDLE_MS = 700L
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,9 +127,12 @@ fun AppRoot(viewModel: MainViewModel) {
             panel = Panel.STATION
             val station = viewModel.station(id)
             if (station != null) {
-                // Приближаем, а не только сдвигаем: из группы «338» иначе не
-                // понять, какая из меток выбрана.
-                val zoom = maxOf(mapView.zoomLevelDouble, STATION_ZOOM)
+                // Рядом есть другая станция — приближаем до распада группы,
+                // иначе не понять, какая из них выбрана.
+                val grouped = stationsState.stations.any {
+                    it.id != id && distanceM(it, station) <= GROUP_DIAMETER_M
+                }
+                val zoom = maxOf(mapView.zoomLevelDouble, if (grouped) SPLIT_ZOOM else STATION_ZOOM)
                 mapView.controller.animateTo(aboveSheet(station.lat, station.lng, zoom, mapView.height), zoom, null)
             } else if (stationsState.origin == DataOrigin.NETWORK) {
                 // Свежий список пришёл, а такой станции в нём нет — ссылка
@@ -131,6 +155,7 @@ fun AppRoot(viewModel: MainViewModel) {
                 val location = getLocationOnce(context)
                 if (location != null) {
                     viewModel.setUserLocation(location)
+                    viewModel.sayHello(location)
                     if (move) {
                         mapView.controller.animateTo(
                             GeoPoint(location.latitude, location.longitude), ME_ZOOM, null,
@@ -156,10 +181,12 @@ fun AppRoot(viewModel: MainViewModel) {
     LaunchedEffect(Unit) {
         if (autoCentered) return@LaunchedEffect
         autoCentered = true
+        val last = lastKnownLocation(context)
+        viewModel.sayHello(last)
         if (!hasLocationPermission(context)) return@LaunchedEffect
         // Deep link на станцию важнее: карта уже едет к ней.
         val followMe = viewModel.selected.value == null
-        lastKnownLocation(context)?.let {
+        last?.let {
             viewModel.setUserLocation(it)
             if (followMe) {
                 mapView.controller.setZoom(ME_ZOOM)
@@ -189,6 +216,27 @@ fun AppRoot(viewModel: MainViewModel) {
         )
     }
 
+    // Счётчик движений карты. Не состояние Compose: иначе весь экран
+    // пересобирался бы на каждом кадре прокрутки.
+    val camera = remember { MutableStateFlow(0) }
+    val onScreen by rememberUpdatedState(visible)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(stationsReady) {
+        if (!stationsReady) return@LaunchedEffect
+        // Вернулись в приложение — подписка начинается заново и спрашивает
+        // сети ещё раз; в фоне не делается ничего.
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            camera.collectLatest {
+                delay(CAMERA_IDLE_MS)
+                if (mapView.zoomLevelDouble < LIVE_ZOOM) return@collectLatest
+                val box = mapView.boundingBox
+                viewModel.refreshLive(
+                    onScreen.filter { box.contains(it.lat, it.lng) }.mapNotNullTo(HashSet()) { it.network }
+                )
+            }
+        }
+    }
+
     val insets = WindowInsets.safeDrawing.asPaddingValues()
 
     Box(Modifier.fillMaxSize()) {
@@ -197,6 +245,7 @@ fun AppRoot(viewModel: MainViewModel) {
             stations = visible,
             selectedId = selectedId,
             onSelect = viewModel::select,
+            onCamera = { camera.value++ },
             me = userLocation?.let { GeoPoint(it.latitude, it.longitude) },
             modifier = Modifier.fillMaxSize(),
         )
@@ -226,7 +275,10 @@ fun AppRoot(viewModel: MainViewModel) {
                     viewModel.loadNearest(anchor)
                 }
                 Spacer(Modifier.weight(1f))
-                MapButton(AppIcons.Refresh, R.string.btn_refresh) { viewModel.refresh() }
+                MapButton(AppIcons.Refresh, R.string.btn_refresh) {
+                    viewModel.refresh()
+                    camera.value++
+                }
                 Spacer(Modifier.size(8.dp))
                 MapButton(AppIcons.Settings, R.string.settings_title) { panel = Panel.SETTINGS }
             }
@@ -237,14 +289,6 @@ fun AppRoot(viewModel: MainViewModel) {
         if (stationsState.loading && stationsState.stations.isEmpty()) {
             CircularProgressIndicator(Modifier.align(Alignment.Center))
         }
-
-        CountsBadge(
-            visible = visible,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(insets)
-                .padding(16.dp),
-        )
 
         FloatingActionButton(
             onClick = requestLocation,
@@ -357,9 +401,8 @@ private fun MapButton(
 }
 
 /**
- * Полоса состояния данных. Молчит, когда всё в порядке, и закрывается
- * крестиком: про одну устаревшую станцию раньше кричал баннер на три строки,
- * закрывавший треть карты навсегда.
+ * Полоса состояния данных: нет связи или сервер ответил ошибкой. Про станции
+ * без свежей занятости здесь не говорится — их видно по серым меткам.
  */
 @Composable
 private fun Banner(state: com.chargekg.app.data.StationsState) {
@@ -378,13 +421,11 @@ private fun Banner(state: com.chargekg.app.data.StationsState) {
 
         state.origin == DataOrigin.CACHE -> stringResource(R.string.banner_offline)
 
-        state.staleCount > 0 -> stringResource(R.string.banner_stale)
-
         else -> null
     } ?: return
 
-    // Закрытие привязано к тексту и переживает перезапуск: та же самая
-    // «устаревшая станция» не должна кричать при каждом открытии. Новая
+    // Закрытие привязано к тексту и переживает перезапуск: одна и та же
+    // ошибка не должна кричать при каждом открытии. Новая
     // беда — другой текст — покажется снова.
     val context = LocalContext.current
     val store = remember { context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE) }
@@ -421,37 +462,5 @@ private fun Banner(state: com.chargekg.app.data.StationsState) {
                 )
             }
         }
-    }
-}
-
-/** Сколько станций видно и сколько портов свободно — как счётчик на сайте. */
-@Composable
-private fun CountsBadge(
-    visible: List<com.chargekg.app.data.Station>,
-    modifier: Modifier = Modifier,
-) {
-    if (visible.isEmpty()) return
-    val known = visible.filter { !it.unknownBusy }
-    val text = if (known.isEmpty()) {
-        stringResource(R.string.counts_unknown, visible.size)
-    } else {
-        stringResource(
-            R.string.counts_known,
-            visible.size,
-            known.sumOf { it.free ?: 0 },
-            known.sumOf { it.total },
-        )
-    }
-    Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.surface,
-        shape = MaterialTheme.shapes.large,
-        tonalElevation = 3.dp,
-    ) {
-        Text(
-            text,
-            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            style = MaterialTheme.typography.labelLarge,
-        )
     }
 }

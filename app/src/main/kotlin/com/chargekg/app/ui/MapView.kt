@@ -22,9 +22,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.chargekg.app.BuildConfig
 import com.chargekg.app.data.Station
-import com.chargekg.app.domain.CLUSTER_MAX_ZOOM
 import com.chargekg.app.domain.Cluster
-import com.chargekg.app.domain.clusterStations
+import com.chargekg.app.domain.SPLIT_ZOOM
+import com.chargekg.app.domain.groupNearby
+import com.chargekg.app.domain.separate
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapListener
 import org.osmdroid.events.ScrollEvent
@@ -67,6 +68,9 @@ fun rememberMapView(): MapView {
     fun create(center: GeoPoint, zoom: Double) = MapView(context).apply {
         setTileSource(TileSourceFactory.MAPNIK)
         setMultiTouchControls(true)
+        // Тайлы кончаются раньше, но станции на одной площадке иногда стоят в
+        // двадцати метрах: ещё два уровня дают развести и их метки.
+        maxZoomLevel = 21.0
         // Кнопки зума не нужны: жесты есть у всех, а панель перекрывает карту.
         zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
         controller.setZoom(zoom)
@@ -133,6 +137,7 @@ fun StationMap(
     stations: List<Station>,
     selectedId: String?,
     onSelect: (String) -> Unit,
+    onCamera: () -> Unit,
     me: GeoPoint?,
     modifier: Modifier = Modifier,
 ) {
@@ -145,38 +150,28 @@ fun StationMap(
     }
     var zoom by remember { mutableDoubleStateOf(mapView.zoomLevelDouble) }
 
-    // Состав групп зависит только от зума, поэтому слушаем именно его. При
-    // прокрутке пересобирать нечего — и метки не «прыгают» под пальцем.
     DisposableEffect(mapView) {
         val listener = object : MapListener {
             override fun onZoom(event: ZoomEvent?): Boolean {
                 zoom = event?.zoomLevel ?: mapView.zoomLevelDouble
+                onCamera()
                 return false
             }
 
-            override fun onScroll(event: ScrollEvent?): Boolean = false
+            override fun onScroll(event: ScrollEvent?): Boolean {
+                onCamera()
+                return false
+            }
         }
         mapView.addMapListener(listener)
         onDispose { mapView.removeMapListener(listener) }
     }
 
-    // onZoom приходит на каждом кадре щипка и анимации. Сырой зум в ключе
-    // пересобирал бы все метки и рисовал новые битмапы шестьдесят раз в
-    // секунду. Ступень в пол-уровня: ячейка группы меняется не больше чем в
-    // полтора раза, а пересборка случается раз за ступень.
-    val zoomStep by remember {
-        derivedStateOf {
-            // Округление не должно дотянуть 14,8 до 15 и тем самым выключить
-            // группировку раньше, чем карта до неё доросла.
-            if (zoom >= CLUSTER_MAX_ZOOM) {
-                CLUSTER_MAX_ZOOM
-            } else {
-                minOf(Math.round(zoom * 2) / 2.0, CLUSTER_MAX_ZOOM - 0.5)
-            }
-        }
-    }
-    val clusters = remember(stations, zoomStep) {
-        clusterStations(stations, zoomStep, density = resources.displayMetrics.density)
+    // onZoom приходит на каждом кадре щипка. Метки зависят только от того,
+    // по какую сторону порога зум, — его и наблюдаем, а не само число.
+    val split by remember { derivedStateOf { zoom >= SPLIT_ZOOM } }
+    val clusters = remember(stations, split) {
+        if (split) separate(stations) else groupNearby(stations)
     }
 
     // Метки переиспользуются по идентификатору группы: новый Marker заводится
@@ -234,10 +229,9 @@ private fun bind(
         if (single != null) {
             onSelect(single.id)
         } else {
-            // По группе открывать нечего — приближаем, пока она не
-            // рассыплется на отдельные станции.
-            mapView.controller.setZoom(mapView.zoomLevelDouble + 2.0)
-            mapView.controller.animateTo(GeoPoint(lat, lng))
+            // По группе открывать нечего — приближаем сразу туда, где она
+            // распадётся на отдельные станции.
+            mapView.controller.animateTo(GeoPoint(lat, lng), SPLIT_ZOOM, null)
         }
         true
     }

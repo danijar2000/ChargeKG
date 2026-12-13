@@ -6,7 +6,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Последний удачный ответ `/v1/stations` целиком, как пришёл, плюс его ETag.
+ * Последний удачный ответ `/v2/stations` целиком, как пришёл, плюс его ETag.
  *
  * База данных здесь была бы лишней: кэшируется ровно один документ, никаких
  * запросов по полям к нему не делается. Файл открывается мгновенно и
@@ -18,6 +18,14 @@ class StationCache(context: Context) {
     private val statusFile = File(appContext.filesDir, STATUS_FILE_NAME)
     private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    init {
+        // Кэш версий до 0.6 — JSON из v1. Читать его больше некому, а 400 КБ
+        // лежали бы на телефоне вечно.
+        for (old in listOf("stations.json", "status.json")) {
+            runCatching { File(appContext.filesDir, old).delete() }
+        }
+    }
+
     val etag: String? get() = prefs.getString(KEY_ETAG, null)
 
     val statusEtag: String? get() = prefs.getString(KEY_STATUS_ETAG, null)
@@ -25,11 +33,11 @@ class StationCache(context: Context) {
     /** Когда кэш был записан, миллисекунды эпохи; 0 — кэша нет. */
     val savedAt: Long get() = prefs.getLong(KEY_SAVED_AT, 0L)
 
-    suspend fun read(): String? = withContext(Dispatchers.IO) {
-        runCatching { if (file.exists()) file.readText() else null }.getOrNull()
+    suspend fun read(): ByteArray? = withContext(Dispatchers.IO) {
+        runCatching { if (file.exists()) file.readBytes() else null }.getOrNull()
     }
 
-    suspend fun write(body: String, etag: String?) = withContext(Dispatchers.IO) {
+    suspend fun write(body: ByteArray, etag: String?) = withContext(Dispatchers.IO) {
         runCatching {
             writeAtomically(file, body)
             // ETag пишется только после успешной записи тела: иначе после
@@ -43,8 +51,8 @@ class StationCache(context: Context) {
         Unit
     }
 
-    suspend fun readStatus(): String? = withContext(Dispatchers.IO) {
-        runCatching { if (statusFile.exists()) statusFile.readText() else null }.getOrNull()
+    suspend fun readStatus(): ByteArray? = withContext(Dispatchers.IO) {
+        runCatching { if (statusFile.exists()) statusFile.readBytes() else null }.getOrNull()
     }
 
     /**
@@ -52,7 +60,7 @@ class StationCache(context: Context) {
      * поверить ответу 304: раз сервер подтвердил тот же слепок, лежащая рядом
      * занятость — сегодняшняя, и её можно показывать как настоящую.
      */
-    suspend fun writeStatus(body: String, etag: String?) = withContext(Dispatchers.IO) {
+    suspend fun writeStatus(body: ByteArray, etag: String?) = withContext(Dispatchers.IO) {
         runCatching {
             writeAtomically(statusFile, body)
             prefs.edit().putString(KEY_STATUS_ETAG, etag).apply()
@@ -78,13 +86,13 @@ class StationCache(context: Context) {
 
     /**
      * Сначала во временный файл, потом переименование. Процесс, убитый посреди
-     * writeText, оставлял бы обрезанный JSON под прежним ETag — и сервер
+     * записи, оставлял бы обрезанное тело под прежним ETag — и сервер
      * отвечал бы 304 на битый кэш. Переименование в пределах каталога
      * атомарно: на месте файла лежит либо старое тело, либо новое целиком.
      */
-    private fun writeAtomically(target: File, body: String) {
+    private fun writeAtomically(target: File, body: ByteArray) {
         val tmp = File(target.parentFile, target.name + ".tmp")
-        tmp.writeText(body)
+        tmp.writeBytes(body)
         if (!tmp.renameTo(target)) {
             tmp.delete()
             error("не удалось заменить ${target.name}")
@@ -92,8 +100,8 @@ class StationCache(context: Context) {
     }
 
     private companion object {
-        const val FILE_NAME = "stations.json"
-        const val STATUS_FILE_NAME = "status.json"
+        const val FILE_NAME = "stations.pb"
+        const val STATUS_FILE_NAME = "status.pb"
         const val PREFS = "station_cache"
         const val KEY_ETAG = "etag"
         const val KEY_STATUS_ETAG = "status_etag"

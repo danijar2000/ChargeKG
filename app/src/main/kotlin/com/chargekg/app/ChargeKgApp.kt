@@ -4,6 +4,9 @@ import android.app.Application
 import android.content.Context
 import android.content.res.Resources
 import com.chargekg.app.data.ChargeApi
+import com.chargekg.app.data.LiveSources
+import com.chargekg.app.data.LiveUpdater
+import com.chargekg.app.data.Presence
 import com.chargekg.app.data.Settings
 import com.chargekg.app.data.StationCache
 import com.chargekg.app.data.StationRepository
@@ -29,7 +32,7 @@ class AppContainer(context: Context) {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             // Сам OkHttp просит только gzip. Cloudflare перед API умеет brotli,
-            // и он ощутимо плотнее на JSON — перехватчик добавляет заголовок и
+            // и он плотнее на ответах сетей и GitHub — перехватчик добавляет заголовок и
             // распаковывает ответ.
             .addInterceptor(BrotliInterceptor)
             // Свой кэш ответов не нужен: слепок станций мы храним файлом сами,
@@ -40,6 +43,12 @@ class AppContainer(context: Context) {
     val api: ChargeApi by lazy { ChargeApi(http, BuildConfig.API_BASE_URL) }
 
     val repository: StationRepository by lazy { StationRepository(api, StationCache(context)) }
+
+    val presence: Presence by lazy { Presence(context, api) }
+
+    val liveUpdater: LiveUpdater by lazy {
+        LiveUpdater(LiveSources(http), repository, api, presence)
+    }
 
     val updateChecker: UpdateChecker by lazy { UpdateChecker(http) }
 }

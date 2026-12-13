@@ -1,10 +1,12 @@
 package com.chargekg.app.data
 
+import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -31,10 +33,7 @@ data class StationsState(
     val loading: Boolean = false,
     /** Последняя ошибка обновления; null — ошибок не было. */
     val error: LoadError? = null,
-) {
-    /** Сколько станций сервер пометил недостоверными по занятости. */
-    val staleCount: Int get() = stations.count { it.unknownBusy }
-}
+)
 
 /**
  * Единственный источник станций для интерфейса.
@@ -43,21 +42,22 @@ data class StationsState(
  * если связи нет вовсе. Периодического опроса нет: приложение открывают на
  * минуту-две, и таймер только жёг бы трафик.
  *
- * Обновление идёт за `/v1/status` — там одни счётчики, и он в восемь с лишним
- * раз легче полного списка. Полный `/v1/stations` нужен, только когда состав
+ * Обновление идёт за `/v2/status` — там одни счётчики, и он в восемь с лишним
+ * раз легче полного списка. Полный `/v2/stations` нужен, только когда состав
  * станций разошёлся: появился незнакомый идентификатор или у станции
  * изменилось число портов.
  */
 class StationRepository(
     private val api: ChargeApi,
     private val cache: StationCache,
+    private val clock: () -> Long = SystemClock::elapsedRealtime,
 ) {
     private val _state = MutableStateFlow(StationsState())
     val state: StateFlow<StationsState> = _state.asStateFlow()
 
     /**
      * Обновление идёт одно за раз. Кнопка «Обновить» доступна и во время
-     * стартовой загрузки: без замка медленная сеть скачивала бы 400 КБ дважды,
+     * стартовой загрузки: без замка медленная сеть скачивала бы полный список дважды,
      * а два прохода наперегонки переписывали бы состояние друг друга.
      */
     private val refreshing = Mutex()
@@ -89,7 +89,7 @@ class StationRepository(
     suspend fun refresh() {
         // Уже идёт — второй проход ничего нового не принесёт.
         if (!refreshing.tryLock()) return
-        _state.value = _state.value.copy(loading = true, error = null)
+        _state.update { it.copy(loading = true, error = null) }
         try {
             if (_state.value.stations.isEmpty()) {
                 fetchFull()
@@ -99,12 +99,12 @@ class StationRepository(
         } catch (e: CancellationException) {
             // Отмена — не ошибка: показывать её человеку нечего, а флаг
             // загрузки снять надо, иначе индикатор крутился бы вечно.
-            _state.value = _state.value.copy(loading = false)
+            _state.update { it.copy(loading = false) }
             throw e
         } catch (e: Exception) {
-            // Ловим и IOException, и JSONException: битый ответ для человека
+            // Битый ответ для человека
             // ничем не отличается от отсутствия связи — показанное остаётся.
-            _state.value = _state.value.copy(loading = false, error = toLoadError(e))
+            _state.update { it.copy(loading = false, error = toLoadError(e)) }
         } finally {
             refreshing.unlock()
         }
@@ -134,7 +134,7 @@ class StationRepository(
                     fetchFull(etag = null)
                     return
                 }
-                _state.value = StationsState(stations, DataOrigin.NETWORK, loading = false)
+                publish(stations)
             }
 
             is StationsFetch.Fresh -> {
@@ -143,7 +143,7 @@ class StationRepository(
                 // Сохранённая занятость относилась к прежнему составу станций —
                 // с новым списком её ETag подтверждал бы чужие числа.
                 cache.clearStatus()
-                _state.value = StationsState(parsed.stations, DataOrigin.NETWORK, loading = false)
+                publish(parsed.stations)
             }
         }
     }
@@ -188,16 +188,16 @@ class StationRepository(
         }
 
         val updated = current.map { st -> byId[st.id]?.let { st.withStatus(it) } ?: st }
-        _state.value = StationsState(updated, DataOrigin.NETWORK, loading = false)
+        publish(updated)
     }
 
-    // Полный ответ — около 400 КБ JSON и шесть сотен станций. Разбор на
+    // Полный ответ — пять сотен станций. Разбор на
     // главном потоке ронял кадры ровно на холодном старте, когда карта
     // рисуется впервые.
-    private suspend fun parseStationsOffMain(body: String) =
+    private suspend fun parseStationsOffMain(body: ByteArray) =
         withContext(Dispatchers.Default) { parseStations(body) }
 
-    private suspend fun parseStatusOffMain(body: String) =
+    private suspend fun parseStatusOffMain(body: ByteArray) =
         withContext(Dispatchers.Default) { parseStatus(body) }
 
     /** Станции из файла; null — файла нет или разобрать его не удалось. */
@@ -223,6 +223,52 @@ class StationRepository(
         }
     }
 
+    // --- Занятость прямо от сетей ---------------------------------------------
+
+    private class LiveBatch(val at: Long, val states: Map<String, PortState>)
+
+    /** Последний прямой ответ каждой сети. Под замком вместе с публикацией. */
+    private val live = HashMap<Network, LiveBatch>()
+
+    /**
+     * Занятость, полученная телефоном от самой сети. Она свежее серверной —
+     * та обновляется раз в пять минут, — поэтому ложится поверх неё и держится
+     * [LIVE_TTL_MS]: иначе ближайшее обновление с сервера откатило бы метку к
+     * прошлому.
+     */
+    @Synchronized
+    fun applyLive(network: Network, states: Map<String, PortState>) {
+        live[network] = LiveBatch(clock(), states)
+        _state.update { it.copy(stations = withLive(it.stations)) }
+    }
+
+    @Synchronized
+    private fun publish(stations: List<Station>) {
+        _state.value = StationsState(withLive(stations), DataOrigin.NETWORK, loading = false)
+    }
+
+    /**
+     * Наложить прямые ответы сетей. Станция пересчитывается, только если
+     * известны все её порты: счёт по половине портов выглядел бы точным и врал.
+     */
+    @Synchronized
+    fun withLive(stations: List<Station>): List<Station> {
+        val now = clock()
+        live.values.removeAll { now - it.at > LIVE_TTL_MS }
+        if (live.isEmpty()) return stations
+        return stations.map { st ->
+            val states = live[st.network]?.states ?: return@map st
+            val ports = st.connectors.mapNotNull { states[it.id] }
+            if (ports.isEmpty() || ports.size != st.connectors.size) return@map st
+            st.copy(
+                free = ports.count { it == PortState.FREE },
+                busy = ports.count { it == PortState.BUSY },
+                offline = ports.count { it == PortState.OFFLINE },
+                statusStale = false,
+            )
+        }
+    }
+
     fun station(id: String): Station? = _state.value.stations.firstOrNull { it.id == id }
 
     private fun toLoadError(e: Exception): LoadError = when (e) {
@@ -233,5 +279,9 @@ class StationRepository(
         // английский текст из OkHttp ему ничего не скажет.
         is IOException -> LoadError.Offline
         else -> LoadError.Message(e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName)
+    }
+
+    private companion object {
+        const val LIVE_TTL_MS = 3 * 60_000L
     }
 }

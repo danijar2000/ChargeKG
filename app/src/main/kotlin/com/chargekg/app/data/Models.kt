@@ -1,11 +1,18 @@
 package com.chargekg.app.data
 
-import org.json.JSONArray
-import org.json.JSONObject
+import com.chargekg.app.pb.NearestList
+import com.chargekg.app.pb.StationList
+import com.chargekg.app.pb.StatusList
+import com.google.protobuf.InvalidProtocolBufferException
+import com.chargekg.app.pb.Connector as PbConnector
+import com.chargekg.app.pb.Error as PbError
+import com.chargekg.app.pb.Meta as PbMeta
+import com.chargekg.app.pb.Station as PbStation
 
 /**
- * Доменные модели. Отдельного слоя DTO нет намеренно: полей мало, а лишний
- * слой стоил бы кода и размера ради перекладывания одного и того же.
+ * Доменные модели. Сгенерированные классы `pb` дальше этого файла не уходят:
+ * у них нет ни `null`, ни перечислений сетей и разъёмов, и каждый экран
+ * помнил бы про `hasFree()` сам — до первого, кто забудет.
  */
 
 enum class Network(val id: String, val title: String, val pkg: String, val scheme: String?) {
@@ -81,7 +88,7 @@ data class Station(
     val connectors: List<Connector>,
     val mergedCount: Int,
     val merged: List<MergedPart>,
-    /** Метры по прямой. Приходит только из /v1/nearest. */
+    /** Метры по прямой. Приходит только из /v2/nearest. */
     val airM: Int? = null,
     /** Метры по дорогам. Нет, если маршрутизация недоступна. */
     val roadM: Int? = null,
@@ -108,7 +115,7 @@ data class Station(
 }
 
 /**
- * Занятость одной станции из `/v1/status`.
+ * Занятость одной станции из `/v2/status`.
  *
  * free/busy/offline остаются обнуляемыми: null означает «неизвестно», а не
  * «нет свободных». total здесь — признак расхождения: изменился, значит у
@@ -124,7 +131,7 @@ data class StationStatus(
 )
 
 data class StationsSnapshot(
-    val generatedAt: String,
+    val generatedAt: Long,
     val stations: List<Station>,
 )
 
@@ -146,122 +153,90 @@ data class Meta(
     val networks: List<NetworkMeta>,
 )
 
-// --- Разбор JSON -----------------------------------------------------------
-//
-// Вручную через org.json: он входит в Android, а Moshi/kotlinx-serialization
-// стоили бы сотни килобайт ради четырёх моделей.
+// --- Разбор protobuf --------------------------------------------------------
 
-private fun JSONObject.optIntOrNull(key: String): Int? =
-    if (isNull(key)) null else optInt(key)
-
-private fun JSONObject.optDoubleOrNull(key: String): Double? =
-    if (isNull(key)) null else optDouble(key).takeIf { !it.isNaN() }
-
-private fun JSONArray?.strings(): List<String> {
-    if (this == null || length() == 0) return emptyList()
-    return (0 until length()).map { optString(it) }
-}
-
-fun parseConnector(o: JSONObject): Connector = Connector(
-    id = o.optString("id"),
-    type = ConnectorType.of(o.optString("type")),
-    rawType = o.optString("raw_type"),
-    power = o.optDouble("power", 0.0),
-    price = o.optDoubleOrNull("price"),
-    priceText = o.optString("price_text"),
+private fun PbConnector.toModel() = Connector(
+    id = id,
+    type = ConnectorType.of(type),
+    rawType = rawType,
+    power = power,
+    price = if (hasPrice()) price else null,
+    priceText = priceText,
 )
 
-fun parseStation(o: JSONObject): Station {
-    val connectors = o.optJSONArray("connectors").let { arr ->
-        if (arr == null) emptyList() else (0 until arr.length()).map { parseConnector(arr.getJSONObject(it)) }
-    }
-    val merged = o.optJSONArray("merged").let { arr ->
-        if (arr == null) emptyList() else (0 until arr.length()).map {
-            val m = arr.getJSONObject(it)
-            MergedPart(
-                id = m.optString("id"),
-                name = m.optString("name"),
-                address = m.optString("address"),
-                total = m.optInt("total"),
-            )
-        }
-    }
-    return Station(
-        id = o.optString("id"),
-        network = Network.of(o.optString("network")),
-        name = o.optString("name"),
-        address = o.optString("address"),
-        lat = o.optDouble("lat"),
-        lng = o.optDouble("lng"),
-        promotions = o.optJSONArray("promotions").strings(),
-        free = o.optIntOrNull("free"),
-        busy = o.optIntOrNull("busy"),
-        offline = o.optIntOrNull("offline"),
-        total = o.optInt("total"),
-        statusStale = o.optBoolean("status_stale"),
-        connectors = connectors,
-        mergedCount = o.optInt("merged_count", 1),
-        merged = merged,
-        airM = if (o.has("air_m")) o.optInt("air_m") else null,
-        roadM = if (o.has("road_m")) o.optInt("road_m") else null,
-        roadS = if (o.has("road_s")) o.optInt("road_s") else null,
-    )
+private fun PbStation.toModel() = Station(
+    id = id,
+    network = Network.of(network),
+    name = name,
+    address = address,
+    lat = lat,
+    lng = lng,
+    promotions = promotionsList.toList(),
+    free = if (hasFree()) free else null,
+    busy = if (hasBusy()) busy else null,
+    offline = if (hasOffline()) offline else null,
+    total = total,
+    statusStale = statusStale,
+    connectors = connectorsList.map { it.toModel() },
+    mergedCount = parts,
+    merged = mergedList.map { MergedPart(it.id, it.name, it.address, it.total) },
+)
+
+/**
+ * Пустое тело для protobuf — правильное сообщение без полей, и обрезанный до
+ * нуля ответ разобрался бы как «станций нет». Время слепка сервер ставит
+ * всегда, поэтому его отсутствие и есть признак чужого или пустого тела.
+ */
+private fun requireSnapshot(generatedAt: Long) {
+    if (generatedAt == 0L) throw InvalidProtocolBufferException("ответ без времени слепка")
 }
 
-fun parseStations(body: String): StationsSnapshot {
-    val root = JSONObject(body)
-    val arr = root.optJSONArray("stations") ?: JSONArray()
-    return StationsSnapshot(
-        generatedAt = root.optString("generated_at"),
-        stations = (0 until arr.length()).map { parseStation(arr.getJSONObject(it)) },
-    )
+fun parseStations(body: ByteArray): StationsSnapshot {
+    val list = StationList.parseFrom(body)
+    requireSnapshot(list.generatedAt)
+    return StationsSnapshot(list.generatedAt, list.stationsList.map { it.toModel() })
 }
 
-fun parseStatus(body: String): List<StationStatus> {
-    val arr = JSONObject(body).optJSONArray("stations") ?: JSONArray()
-    return (0 until arr.length()).map {
-        val o = arr.getJSONObject(it)
+fun parseStatus(body: ByteArray): List<StationStatus> {
+    val list = StatusList.parseFrom(body)
+    requireSnapshot(list.generatedAt)
+    return list.stationsList.map {
         StationStatus(
-            id = o.optString("id"),
-            free = o.optIntOrNull("free"),
-            busy = o.optIntOrNull("busy"),
-            offline = o.optIntOrNull("offline"),
-            total = o.optInt("total"),
-            statusStale = o.optBoolean("status_stale"),
+            id = it.id,
+            free = if (it.hasFree()) it.free else null,
+            busy = if (it.hasBusy()) it.busy else null,
+            offline = if (it.hasOffline()) it.offline else null,
+            total = it.total,
+            statusStale = it.statusStale,
         )
     }
 }
 
-fun parseNearest(body: String): NearestResult {
-    val root = JSONObject(body)
-    val arr = root.optJSONArray("stations") ?: JSONArray()
+fun parseNearest(body: ByteArray): NearestResult {
+    val list = NearestList.parseFrom(body)
     return NearestResult(
-        routed = root.optBoolean("routed"),
-        stations = (0 until arr.length()).map { parseStation(arr.getJSONObject(it)) },
-    )
-}
-
-fun parseMeta(body: String): Meta {
-    val root = JSONObject(body)
-    val arr = root.optJSONArray("networks") ?: JSONArray()
-    return Meta(
-        totalStations = root.optInt("total_stations"),
-        networks = (0 until arr.length()).map {
-            val n = arr.getJSONObject(it)
-            NetworkMeta(
-                network = n.optString("network"),
-                stations = n.optInt("stations"),
-                stale = n.optBoolean("stale"),
-                lastError = n.optString("last_error"),
+        routed = list.routed,
+        stations = list.stationsList.map {
+            it.station.toModel().copy(
+                airM = it.airM,
+                roadM = if (it.hasRoadM()) it.roadM else null,
+                roadS = if (it.hasRoadS()) it.roadS else null,
             )
         },
     )
 }
 
-/** Код ошибки из тела ответа сервера; пустая строка, если тело не разобрать. */
-fun parseErrorMessage(body: String): String = try {
-    val o = JSONObject(body)
-    o.optString("message").ifEmpty { o.optString("error") }
-} catch (_: Exception) {
+fun parseMeta(body: ByteArray): Meta {
+    val meta = PbMeta.parseFrom(body)
+    return Meta(
+        totalStations = meta.totalStations,
+        networks = meta.networksList.map { NetworkMeta(it.network, it.stations, it.stale, it.lastError) },
+    )
+}
+
+/** Пояснение ошибки из тела ответа; пустая строка, если тело не разобрать. */
+fun parseErrorMessage(body: ByteArray): String = try {
+    PbError.parseFrom(body).let { it.message.ifEmpty { it.code } }
+} catch (_: InvalidProtocolBufferException) {
     ""
 }

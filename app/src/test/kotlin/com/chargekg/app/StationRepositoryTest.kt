@@ -37,7 +37,7 @@ class StationRepositoryTest {
         server.start()
         val context = ApplicationProvider.getApplicationContext<android.app.Application>()
         cache = StationCache(context)
-        cacheFile = java.io.File(context.filesDir, "stations.json")
+        cacheFile = java.io.File(context.filesDir, "stations.pb")
         cache.clear()
         repo = StationRepository(ChargeApi(OkHttpClient(), server.url("/")), cache)
     }
@@ -50,7 +50,7 @@ class StationRepositoryTest {
 
     @Test
     fun `удачный ответ сохраняется вместе с ETag`() = runTest {
-        server.enqueue(MockResponse().setBody(BODY).setHeader("ETag", "\"v1\""))
+        server.enqueue(proto(BODY, "\"v1\""))
         repo.refresh()
 
         assertEquals("\"v1\"", cache.etag)
@@ -81,14 +81,14 @@ class StationRepositoryTest {
         assertNull(repo.state.value.stations.single().free)
 
         // Кэша занятости нет — она появится только после первого удачного
-        // /v1/status, — поэтому запрос уходит туда, а оттуда падает на полный
+        // /v2/status, — поэтому запрос уходит туда, а оттуда падает на полный
         // список. Сервер подтверждает слепок, и занятость перечитывается.
         server.enqueue(MockResponse().setResponseCode(304))
         server.enqueue(MockResponse().setResponseCode(304))
         repo.refresh()
 
-        assertEquals("/v1/status", server.takeRequest().path)
-        assertEquals("/v1/stations", server.takeRequest().path)
+        assertEquals("/v2/status", server.takeRequest().path)
+        assertEquals("/v2/stations", server.takeRequest().path)
         // Без перечитывания на экране осталась бы копия с обнулёнными счётчиками.
         assertEquals(2, repo.state.value.stations.single().free)
         assertEquals(DataOrigin.NETWORK, repo.state.value.origin)
@@ -109,11 +109,32 @@ class StationRepositoryTest {
 
     @Test
     fun `битый ответ не роняет обновление`() = runTest {
-        server.enqueue(MockResponse().setBody("не json"))
+        server.enqueue(proto("не protobuf".toByteArray()))
         repo.refresh()
 
         assertNotNull(repo.state.value.error)
         assertTrue(repo.state.value.stations.isEmpty())
+    }
+
+    @Test
+    fun `пустое тело не считается пустой картой`() = runTest {
+        cache.write(BODY, null)
+        repo.loadFromCache()
+        // Для protobuf ноль байт — правильное сообщение без станций.
+        server.enqueue(proto(ByteArray(0)))
+        server.enqueue(proto(ByteArray(0)))
+        repo.refresh()
+
+        assertEquals(1, repo.state.value.stations.size)
+        assertNotNull(repo.state.value.error)
+    }
+
+    @Test
+    fun `страница портала Wi-Fi показывается как нет связи`() = runTest {
+        server.enqueue(MockResponse().setBody("<html>").setHeader("Content-Type", "text/html"))
+        repo.refresh()
+
+        assertEquals(LoadError.Offline, repo.state.value.error)
     }
 
     @Test
@@ -122,7 +143,7 @@ class StationRepositoryTest {
         cacheFile.delete()
 
         server.enqueue(MockResponse().setResponseCode(304))
-        server.enqueue(MockResponse().setBody(BODY).setHeader("ETag", "\"v2\""))
+        server.enqueue(proto(BODY, "\"v2\""))
         repo.refresh()
 
         assertEquals("\"v1\"", server.takeRequest().getHeader("If-None-Match"))
@@ -139,10 +160,10 @@ class StationRepositoryTest {
     @Test
     fun `304 на битый кэш не застревает на ошибке разбора`() = runTest {
         cache.write(BODY, "\"v1\"")
-        cacheFile.writeText("{обрезано")
+        cacheFile.writeText("\u0012\u007fобрезано")
 
         server.enqueue(MockResponse().setResponseCode(304))
-        server.enqueue(MockResponse().setBody(BODY).setHeader("ETag", "\"v2\""))
+        server.enqueue(proto(BODY, "\"v2\""))
         repo.refresh()
 
         assertEquals(2, server.requestCount)
@@ -163,7 +184,7 @@ class StationRepositoryTest {
 
     @Test
     fun `второе обновление во время первого не уходит в сеть`() = runTest {
-        server.enqueue(MockResponse().setBody(BODY).setHeader("ETag", "\"v1\""))
+        server.enqueue(proto(BODY, "\"v1\""))
         coroutineScope {
             launch { repo.refresh() }
             launch { repo.refresh() }
@@ -175,13 +196,6 @@ class StationRepositoryTest {
     }
 
     private companion object {
-        val BODY = """
-        {"generated_at":"2026-08-11T10:00:00Z","count":1,"stations":[
-          {"id":"spark:1","network":"spark","name":"Вефа","address":"","lat":42.8,"lng":74.6,
-           "promotions":[],"free":2,"busy":1,"offline":0,"total":3,"status_stale":false,
-           "updated_at":"2026-08-11T09:59:00Z","merged_count":1,
-           "connectors":[{"id":"c1","type":"GBT_DC","power":60,"price":14,"price_text":"14"}]}
-        ]}
-        """.trimIndent()
+        val BODY: ByteArray = pbStations(pbStation()).toByteArray()
     }
 }

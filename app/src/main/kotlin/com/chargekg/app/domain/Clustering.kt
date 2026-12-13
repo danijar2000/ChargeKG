@@ -2,16 +2,15 @@ package com.chargekg.app.domain
 
 import com.chargekg.app.data.Station
 import kotlin.math.cos
-import kotlin.math.floor
+import kotlin.math.hypot
 
 /**
- * Группа станций, показываемая на карте одной меткой.
+ * Станции, показываемые на карте одной меткой.
  *
  * Это ЭКРАННАЯ группировка, она никак не связана со склейкой на сервере
  * (`merged_count`): там объединяются станции одной сети, стоящие в пределах
- * 15 метров, и такая точка приходит уже единой. Здесь же в кучу попадают
- * соседи по видимой области, в том числе из разных сетей — только чтобы
- * центр Бишкека не превращался в кашу из перекрытых меток.
+ * 15 метров, и такая точка приходит уже единой. Здесь — соседи по площадке, в
+ * том числе из разных сетей.
  */
 data class Cluster(
     val stations: List<Station>,
@@ -35,57 +34,63 @@ data class Cluster(
     val busy: Int get() = stations.sumOf { it.busy ?: 0 }
 }
 
-/** Ниже этого зума метки заведомо налезают друг на друга. */
-const val CLUSTER_MAX_ZOOM = 15.0
+/**
+ * С этого зума группы распадаются на отдельные станции. Сто метров на нём —
+ * около 230 точек экрана: соседние метки уже можно нажать по отдельности.
+ */
+const val SPLIT_ZOOM = 18.0
+
+/** Группа помещается в круг такого поперечника. */
+const val GROUP_DIAMETER_M = 100.0
+
+/** Больше станций в одну метку не сводим: за числом было бы не видно места. */
+const val GROUP_MAX = 18
 
 /**
- * Сводит станции в группы по географической сетке, шаг которой подобран под
- * текущий зум.
+ * Сводит в одну метку только станции, которые действительно стоят рядом: между
+ * любыми двумя в группе не больше [GROUP_DIAMETER_M]. От зума состав не
+ * зависит — далёкие друг от друга станции не объединяются никогда.
  *
- * Сетка географическая, а не экранная, намеренно: при прокрутке карты
- * состав групп не меняется, поэтому метки не пересобираются и не «прыгают»
- * под пальцем. Пересчёт нужен только при смене зума.
+ * Условие проверяется для каждой пары, а не до первой станции: иначе цепочка
+ * «рядом с соседом» растянула бы группу вдоль целой улицы.
  */
-fun clusterStations(
-    stations: List<Station>,
-    zoom: Double,
-    cellPx: Double = 72.0,
-    density: Float = 1f,
-): List<Cluster> {
-    if (stations.isEmpty()) return emptyList()
-    if (zoom >= CLUSTER_MAX_ZOOM) {
-        return stations.map { Cluster(listOf(it), it.lat, it.lng) }
-    }
-
-    // Размер тайла — 256 точек, и на зуме z по долготе он покрывает
-    // 360 / 2^z градусов.
-    val degPerPixel = 360.0 / (256.0 * Math.pow(2.0, zoom))
-    val cellLng = cellPx * density * degPerPixel
-    // В проекции Меркатора градус широты «короче» градуса долготы в cos(lat)
-    // раз. Широта берётся одна на всю страну: Кыргызстан по ней узкий, и
-    // поправка на каждую станцию только сделала бы ячейки разными по размеру.
-    val cellLat = cellLng * cos(Math.toRadians(REFERENCE_LAT))
-
-    val buckets = LinkedHashMap<Long, MutableList<Station>>()
-    for (station in stations) {
-        val row = floor(station.lat / cellLat).toLong()
-        val col = floor(station.lng / cellLng).toLong()
-        buckets.getOrPut(row * 1_000_003L + col) { ArrayList(4) }.add(station)
-    }
-
-    return buckets.values.map { group ->
-        if (group.size == 1) {
-            val only = group[0]
-            Cluster(group, only.lat, only.lng)
-        } else {
-            Cluster(
-                stations = group,
-                lat = group.sumOf { it.lat } / group.size,
-                lng = group.sumOf { it.lng } / group.size,
-            )
+fun groupNearby(stations: List<Station>): List<Cluster> {
+    // Порядок по идентификатору: от порядка выдачи состав групп не зависит.
+    val ordered = stations.sortedBy { it.id }
+    val taken = BooleanArray(ordered.size)
+    val out = ArrayList<Cluster>(ordered.size)
+    for (i in ordered.indices) {
+        if (taken[i]) continue
+        taken[i] = true
+        val group = arrayListOf(ordered[i])
+        val near = (i + 1 until ordered.size)
+            .filter { !taken[it] }
+            .map { it to distanceM(ordered[i], ordered[it]) }
+            .filter { it.second <= GROUP_DIAMETER_M }
+            .sortedBy { it.second }
+        for ((j, _) in near) {
+            if (group.size == GROUP_MAX) break
+            if (group.all { distanceM(it, ordered[j]) <= GROUP_DIAMETER_M }) {
+                group += ordered[j]
+                taken[j] = true
+            }
         }
+        out += Cluster(
+            stations = group,
+            lat = group.sumOf { it.lat } / group.size,
+            lng = group.sumOf { it.lng } / group.size,
+        )
     }
+    return out
 }
 
-/** Широта Бишкека: вокруг него сосредоточена почти вся выдача. */
-private const val REFERENCE_LAT = 42.87
+fun separate(stations: List<Station>): List<Cluster> =
+    stations.map { Cluster(listOf(it), it.lat, it.lng) }
+
+/** Метры по прямой. На сотне метров плоская формула точнее самих координат. */
+fun distanceM(a: Station, b: Station): Double {
+    val metersPerDegree = 111_320.0
+    val dLat = (a.lat - b.lat) * metersPerDegree
+    val dLng = (a.lng - b.lng) * metersPerDegree * cos(Math.toRadians(a.lat))
+    return hypot(dLat, dLng)
+}

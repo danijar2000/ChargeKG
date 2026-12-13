@@ -20,7 +20,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * Обновление карты идёт за `/v1/status`: он в восемь с лишним раз легче
+ * Обновление карты идёт за `/v2/status`: он в восемь с лишним раз легче
  * полного списка. Здесь проверяется, что лёгкий путь не врёт про занятость и
  * вовремя уступает место полному.
  */
@@ -50,30 +50,18 @@ class StatusRefreshTest {
     private fun paths(count: Int): List<String> =
         (1..count).map { server.takeRequest().path.orEmpty() }
 
-    private fun full(free: Int, total: Int) = """
-        {"generated_at":"2026-08-12T10:00:00Z","count":1,"stations":[
-          {"id":"spark:1","network":"spark","name":"Вефа","address":"","lat":42.8,"lng":74.6,
-           "promotions":[],"free":$free,"busy":0,"offline":0,"total":$total,
-           "status_stale":false,"updated_at":"2026-08-12T09:59:00Z","merged_count":1,
-           "connectors":[{"id":"c1","type":"GBT_DC","power":60,"price":14,"price_text":"14"}]}
-        ]}
-    """.trimIndent()
+    private fun full(free: Int, total: Int) = pbStations(pbStation(free = free, total = total))
 
-    private fun status(free: String, total: Int, stale: Boolean = false) = """
-        {"generated_at":"2026-08-12T10:05:00Z","count":1,"stations":[
-          {"id":"spark:1","free":$free,"busy":0,"offline":0,"total":$total,
-           "status_stale":$stale}
-        ]}
-    """.trimIndent()
+    private fun status(free: Int?, total: Int) = pbStatuses(pbStatus(free = free, total = total))
 
     @Test
     fun `первое обновление берёт полный список, следующее — только занятость`() = runTest {
-        server.enqueue(MockResponse().setBody(full(2, 3)).setHeader("ETag", "\"full\""))
+        server.enqueue(proto(full(2, 3), "\"full\""))
         repo.refresh()
-        server.enqueue(MockResponse().setBody(status("1", 3)).setHeader("ETag", "\"st\""))
+        server.enqueue(proto(status(1, 3), "\"st\""))
         repo.refresh()
 
-        assertEquals(listOf("/v1/stations", "/v1/status"), paths(2))
+        assertEquals(listOf("/v2/stations", "/v2/status"), paths(2))
         assertEquals(1, repo.state.value.stations.single().free)
         // Справочные поля пришли из полного ответа и никуда не делись.
         assertEquals("Вефа", repo.state.value.stations.single().name)
@@ -82,43 +70,38 @@ class StatusRefreshTest {
 
     @Test
     fun `изменившееся число портов уводит за полным списком`() = runTest {
-        server.enqueue(MockResponse().setBody(full(2, 3)).setHeader("ETag", "\"full\""))
+        server.enqueue(proto(full(2, 3), "\"full\""))
         repo.refresh()
 
         // У станции стало четыре порта: значит поменялся и состав разъёмов.
         // Наложить занятость на старый список нельзя — кольцо метки рисовалось
         // бы по старому количеству, молча и неделями.
-        server.enqueue(MockResponse().setBody(status("1", 4)).setHeader("ETag", "\"st\""))
-        server.enqueue(MockResponse().setBody(full(1, 4)).setHeader("ETag", "\"full2\""))
+        server.enqueue(proto(status(1, 4), "\"st\""))
+        server.enqueue(proto(full(1, 4), "\"full2\""))
         repo.refresh()
 
-        assertEquals(listOf("/v1/stations", "/v1/status", "/v1/stations"), paths(3))
+        assertEquals(listOf("/v2/stations", "/v2/status", "/v2/stations"), paths(3))
         assertEquals(4, repo.state.value.stations.single().total)
     }
 
     @Test
     fun `незнакомая станция уводит за полным списком`() = runTest {
-        server.enqueue(MockResponse().setBody(full(2, 3)).setHeader("ETag", "\"full\""))
+        server.enqueue(proto(full(2, 3), "\"full\""))
         repo.refresh()
 
-        val two = """
-            {"generated_at":"2026-08-12T10:05:00Z","count":2,"stations":[
-              {"id":"spark:1","free":1,"busy":0,"offline":0,"total":3,"status_stale":false},
-              {"id":"spark:9","free":2,"busy":0,"offline":0,"total":2,"status_stale":false}
-            ]}
-        """.trimIndent()
-        server.enqueue(MockResponse().setBody(two).setHeader("ETag", "\"st\""))
-        server.enqueue(MockResponse().setBody(full(1, 3)).setHeader("ETag", "\"full2\""))
+        val two = pbStatuses(pbStatus(free = 1, total = 3), pbStatus("spark:9", free = 2, total = 2))
+        server.enqueue(proto(two, "\"st\""))
+        server.enqueue(proto(full(1, 3), "\"full2\""))
         repo.refresh()
 
-        assertEquals(listOf("/v1/stations", "/v1/status", "/v1/stations"), paths(3))
+        assertEquals(listOf("/v2/stations", "/v2/status", "/v2/stations"), paths(3))
     }
 
     @Test
     fun `устаревшая занятость приходит как неизвестная, а не как ноль`() = runTest {
-        server.enqueue(MockResponse().setBody(full(2, 3)).setHeader("ETag", "\"full\""))
+        server.enqueue(proto(full(2, 3), "\"full\""))
         repo.refresh()
-        server.enqueue(MockResponse().setBody(status("null", 3, stale = true)).setHeader("ETag", "\"st\""))
+        server.enqueue(proto(status(null, 3), "\"st\""))
         repo.refresh()
 
         val station = repo.state.value.stations.single()
@@ -130,9 +113,9 @@ class StatusRefreshTest {
 
     @Test
     fun `304 на занятость воскрешает её из кэша после холодного старта`() = runTest {
-        server.enqueue(MockResponse().setBody(full(2, 3)).setHeader("ETag", "\"full\""))
+        server.enqueue(proto(full(2, 3), "\"full\""))
         repo.refresh()
-        server.enqueue(MockResponse().setBody(status("1", 3)).setHeader("ETag", "\"st\""))
+        server.enqueue(proto(status(1, 3), "\"st\""))
         repo.refresh()
         paths(2)
 
@@ -149,7 +132,7 @@ class StatusRefreshTest {
         cold.refresh()
 
         val request: RecordedRequest = server.takeRequest()
-        assertEquals("/v1/status", request.path)
+        assertEquals("/v2/status", request.path)
         assertEquals("\"st\"", request.getHeader("If-None-Match"))
         assertEquals(1, cold.state.value.stations.single().free)
         assertEquals(DataOrigin.NETWORK, cold.state.value.origin)
@@ -157,32 +140,32 @@ class StatusRefreshTest {
 
     @Test
     fun `сервер без слепка занятости не ломает обновление`() = runTest {
-        server.enqueue(MockResponse().setBody(full(2, 3)).setHeader("ETag", "\"full\""))
+        server.enqueue(proto(full(2, 3), "\"full\""))
         repo.refresh()
 
         // Приложение обновляется само и может оказаться новее сервера. Ошибку
         // за это показывать не за что — просто берём полный список.
         server.enqueue(MockResponse().setResponseCode(404))
-        server.enqueue(MockResponse().setBody(full(1, 3)).setHeader("ETag", "\"full2\""))
+        server.enqueue(proto(full(1, 3), "\"full2\""))
         repo.refresh()
 
-        assertEquals(listOf("/v1/stations", "/v1/status", "/v1/stations"), paths(3))
+        assertEquals(listOf("/v2/stations", "/v2/status", "/v2/stations"), paths(3))
         assertNull(repo.state.value.error)
         assertEquals(1, repo.state.value.stations.single().free)
     }
 
     @Test
     fun `новый полный список выбрасывает сохранённую занятость`() = runTest {
-        server.enqueue(MockResponse().setBody(full(2, 3)).setHeader("ETag", "\"full\""))
+        server.enqueue(proto(full(2, 3), "\"full\""))
         repo.refresh()
-        server.enqueue(MockResponse().setBody(status("1", 3)).setHeader("ETag", "\"st\""))
+        server.enqueue(proto(status(1, 3), "\"st\""))
         repo.refresh()
         paths(2)
 
         // Список станций сменился — прежняя занятость относилась к другому
         // составу, и её ETag подтверждал бы чужие числа.
-        server.enqueue(MockResponse().setBody(status("1", 9)).setHeader("ETag", "\"st2\""))
-        server.enqueue(MockResponse().setBody(full(1, 9)).setHeader("ETag", "\"full2\""))
+        server.enqueue(proto(status(1, 9), "\"st2\""))
+        server.enqueue(proto(full(1, 9), "\"full2\""))
         repo.refresh()
         paths(2)
 

@@ -72,8 +72,6 @@
     <string name="station_no_app">The app is not installed</string>
     <string name="station_no_nav">No app found to show the route</string>
 
-    <string name="counts_unknown">%1$d stations · availability unknown</string>
-    <string name="counts_known">%1$d stations · %2$d of %3$d ports free</string>
 
     <string name="geo_from_me">from your location</string>
     <string name="geo_map_center">from the map centre</string>
@@ -83,7 +81,6 @@
     <string name="share_text">Map of EV charging stations in Kyrgyzstan: see which ports are free.</string>
 
     <string name="banner_offline">No connection — showing the last loaded map. Addresses, connectors and prices are correct, but how many ports are free right now is unknown.</string>
-    <string name="banner_stale">Some stations have no fresh availability — shown in grey</string>
     <string name="banner_no_connection">No connection. Check the internet and refresh — the map appears as soon as the server answers.</string>
     <string name="banner_error">Could not refresh the data: %1$s</string>
     <string name="banner_error_cached">Could not refresh the data: %1$s. Showing the last loaded copy.</string>
@@ -92,10 +89,12 @@
     <string name="about_intro">A map of EV charging stations in Kyrgyzstan. It shows which ports are free right now, so you do not drive to an occupied charger.</string>
     <string name="about_source_h">Where the data comes from</string>
     <string name="about_source1">From the apps of six networks: SPARK, We way, EVION, Charge24, RedPay and TazaTok. This app is not affiliated with them and sells nothing — it only gathers their maps into one.</string>
-    <string name="about_source2">Availability is refreshed every five minutes. Between refreshes the picture can lag: a charger taken a minute ago is still shown as free.</string>
+    <string name="about_source2">Availability is refreshed every five minutes. Zoom in to a district and the app asks the networks on screen directly (except Charge24) and shows the answer right away.</string>
     <string name="about_pin_h">The station marker</string>
     <string name="about_pin1">The ring is split by the number of ports: green — free, red — busy, grey — offline. The centre shows the total number of ports.</string>
     <string name="about_pin2">If a network stops responding, the ring turns entirely grey: showing stale availability as current would be misleading.</string>
+    <string name="about_sends_h">What the app sends</string>
+    <string name="about_sends">To the ChargeKG server: a random number for this installation, the app and Android versions, and your location if you allowed access to it. Only the latest location is kept, no history. Station availability received from the networks is sent there too, so everyone sees it.</string>
     <string name="about_price_h">Prices</string>
     <string name="about_price">Shown exactly as the networks report them. Time-of-day discounts are not part of that data — check the network\'s own app.</string>
     <string name="about_version">Version %1$s</string>

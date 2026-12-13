@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import com.chargekg.app.container
 import com.chargekg.app.data.ApiException
 import com.chargekg.app.data.NearestResult
+import com.chargekg.app.data.Network
+import com.chargekg.app.data.Place
 import com.chargekg.app.data.Prefs
 import com.chargekg.app.data.Station
 import com.chargekg.app.data.StationsState
@@ -63,6 +65,21 @@ class MainViewModel(
         }
     }
 
+    /** Сообщить серверу о запуске; место — если человек дал к нему доступ. */
+    fun sayHello(location: Location?) {
+        viewModelScope.launch {
+            container.presence.hello(location?.let { Place(it.latitude, it.longitude, it.accuracy) })
+        }
+    }
+
+    /**
+     * Спросить занятость у самих сетей. Запрос живёт сам по себе: карту
+     * продолжают двигать, и отменять из-за этого начатое незачем.
+     */
+    fun refreshLive(networks: Set<Network>) {
+        viewModelScope.launch { container.liveUpdater.refresh(networks) }
+    }
+
     fun refresh() = viewModelScope.launch { container.repository.refresh() }
 
     fun select(id: String?) {
@@ -103,7 +120,11 @@ class MainViewModel(
         nearestJob = viewModelScope.launch {
             try {
                 val result = container.api.nearest(anchor.lat, anchor.lng, filters)
-                _nearest.value = NearestState.Ready(result)
+                // Прямой ответ сети свежее серверного — список не должен спорить с
+                // меткой на карте.
+                _nearest.value = NearestState.Ready(
+                    result.copy(stations = container.repository.withLive(result.stations))
+                )
             } catch (e: CancellationException) {
                 // Запрос отменён следующим — состояние уже принадлежит тому.
                 // Записать сюда Failed значило бы затереть его «Loading» или

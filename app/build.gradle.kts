@@ -21,8 +21,8 @@ android {
         applicationId = "com.chargekg.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.5.0"
+        versionCode = 9
+        versionName = "0.6.0"
 
         vectorDrawables.useSupportLibrary = false
 
@@ -81,6 +81,8 @@ android {
             "/META-INF/*.version",
             "/META-INF/*.kotlin_module",
             "DebugProbesKt.bin",
+            // Схемы самого protobuf: нужны компилятору, а не приложению.
+            "google/protobuf/*.proto",
             "kotlin-tooling-metadata.json",
         )
     }
@@ -137,6 +139,8 @@ dependencies {
     // см. замер в README.
     implementation(libs.okhttp.brotli)
     implementation(libs.osmdroid)
+    // Только javalite: полный protobuf-java весит больше всего приложения.
+    implementation(libs.protobuf.javalite)
 
     // Намеренно НЕ подключены: Hilt, Room, Retrofit, kotlinx-serialization,
     // DataStore, WorkManager, play-services-*, material-icons-extended,

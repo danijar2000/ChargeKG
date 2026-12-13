@@ -13,3 +13,10 @@
 # OkHttp: платформенные классы под Android отсутствуют, предупреждения шумят.
 -dontwarn okhttp3.internal.platform.**
 -dontwarn kotlin.Unit
+
+# protobuf-lite находит поля сообщений рефлексией по именам, которые записаны
+# в самом сгенерированном коде: переименуй их R8 — разбор упадёт в релизе, а в
+# отладочной сборке всё будет работать.
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
+    <fields>;
+}
