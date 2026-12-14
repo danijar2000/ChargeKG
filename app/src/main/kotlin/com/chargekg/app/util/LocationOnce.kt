@@ -8,14 +8,62 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
+/** Как часто просим новую точку: реже — машина на карте ехала бы рывками. */
+private const val UPDATE_MS = 1_000L
+
+/** Пока спутники отвечали недавно, грубая точка по вышкам не нужна. */
+private const val GPS_FRESH_MS = 10_000L
+
 /**
- * Разовое определение места. Подписки нет намеренно: приложение открывают на
- * минуту, а постоянный запрос координат сажал бы батарею без пользы.
+ * Место в движении — пока поток собирают. Собирать только при открытом
+ * приложении: в фоне GPS сажал бы батарею, и фонового доступа мы не просим.
+ */
+fun locationUpdates(context: Context): Flow<Location> = callbackFlow {
+    val manager = ContextCompat.getSystemService(context, LocationManager::class.java)
+    var gpsAt = 0L
+    val listener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            val now = SystemClock.elapsedRealtime()
+            if (location.provider == LocationManager.GPS_PROVIDER) {
+                gpsAt = now
+            } else if (gpsAt != 0L && now - gpsAt < GPS_FRESH_MS) {
+                // Точка по вышкам отбросила бы машину на соседнюю улицу.
+                return
+            }
+            trySend(location)
+        }
+
+        // На API 26–28 эти методы абстрактные, см. requestFix.
+        override fun onProviderDisabled(provider: String) = Unit
+        override fun onProviderEnabled(provider: String) = Unit
+
+        @Deprecated("Требуется на API < 29")
+        override fun onStatusChanged(p: String?, s: Int, e: android.os.Bundle?) = Unit
+    }
+    for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+        try {
+            if (manager != null && provider in manager.allProviders) {
+                manager.requestLocationUpdates(provider, UPDATE_MS, 0f, listener, Looper.getMainLooper())
+            }
+        } catch (_: SecurityException) {
+            // Дали только примерное место — спутники недоступны, вышки ответят.
+        }
+    }
+    awaitClose { manager?.removeUpdates(listener) }
+}.conflate()
+
+/**
+ * Разовое определение места — для запуска и кнопки «где я».
  *
  * play-services-location не используется: он тянет Google Play Services, а
  * APK должен ставиться на любой телефон.

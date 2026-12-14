@@ -1,6 +1,7 @@
 package com.chargekg.app.ui
 
 import android.Manifest
+import android.location.Location
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -58,6 +59,7 @@ import com.chargekg.app.update.UpdateChecker
 import com.chargekg.app.util.getLocationOnce
 import com.chargekg.app.util.hasLocationPermission
 import com.chargekg.app.util.lastKnownLocation
+import com.chargekg.app.util.locationUpdates
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -82,6 +84,9 @@ private const val STATION_ZOOM = 16.0
  * отдельные порты никто не разглядывает, а запросов ушло бы впятеро больше.
  */
 private const val LIVE_ZOOM = 15.0
+
+/** Через сколько метров пути занятость спрашивается заново. */
+private const val LIVE_STEP_M = 300f
 
 /** Запрос доступа к месту уже показывали. */
 private const val KEY_GEO_ASKED = "geo_asked"
@@ -123,11 +128,16 @@ fun AppRoot(viewModel: MainViewModel) {
     // до того, как что-то нажали на карте. При холодном старте станций ещё
     // нет, поэтому эффект перезапускается, когда они появятся: иначе карточка
     // открылась бы позже, а карта так и осталась бы над Бишкеком.
+    // Карта едет вместе с машиной, пока её не увели пальцем или не выбрали
+    // станцию. Вернуться к машине — кнопка места.
+    var follow by rememberSaveable { mutableStateOf(false) }
+
     val stationsReady = stationsState.stations.isNotEmpty()
     LaunchedEffect(selectedId, stationsReady) {
         val id = selectedId
         if (id != null) {
             panel = Panel.STATION
+            follow = false
             val station = viewModel.station(id)
             if (station != null) {
                 // Рядом есть другая станция — приближаем до распада группы,
@@ -160,9 +170,11 @@ fun AppRoot(viewModel: MainViewModel) {
                     viewModel.setUserLocation(location)
                     viewModel.sayHello(location)
                     if (move) {
+                        val here = viewModel.userLocation.value ?: location
                         mapView.controller.animateTo(
-                            GeoPoint(location.latitude, location.longitude), ME_ZOOM, null,
+                            GeoPoint(here.latitude, here.longitude), ME_ZOOM, null,
                         )
+                        follow = true
                     }
                 } else if (!silent) {
                     Toast.makeText(context, R.string.geo_unavailable, Toast.LENGTH_SHORT).show()
@@ -227,6 +239,7 @@ fun AppRoot(viewModel: MainViewModel) {
             if (followMe) {
                 mapView.controller.setZoom(ME_ZOOM)
                 mapView.controller.setCenter(GeoPoint(it.latitude, it.longitude))
+                follow = true
             }
         }
         locate(silent = true, move = followMe)
@@ -237,6 +250,25 @@ fun AppRoot(viewModel: MainViewModel) {
     val camera = remember { MutableStateFlow(0) }
     val onScreen by rememberUpdatedState(visible)
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Место обновляется, только пока приложение на экране. Окно с запросом
+    // доступа тоже ставит его на паузу, поэтому после «Разрешить» блок
+    // запускается заново уже с доступом.
+    LaunchedEffect(Unit) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (!hasLocationPermission(context)) return@repeatOnLifecycle
+            var asked: Location? = null
+            locationUpdates(context).collect { location ->
+                viewModel.setUserLocation(location)
+                // В дороге на экран въезжают новые станции — спросить и их.
+                if (follow && (asked?.distanceTo(location) ?: Float.MAX_VALUE) > LIVE_STEP_M) {
+                    asked = location
+                    camera.value++
+                }
+            }
+        }
+    }
+
     LaunchedEffect(stationsReady) {
         if (!stationsReady) return@LaunchedEffect
         // Вернулись в приложение — подписка начинается заново и спрашивает
@@ -262,7 +294,9 @@ fun AppRoot(viewModel: MainViewModel) {
             selectedId = selectedId,
             onSelect = viewModel::select,
             onCamera = { camera.value++ },
-            me = userLocation?.let { GeoPoint(it.latitude, it.longitude) },
+            me = userLocation,
+            follow = follow,
+            onLeave = { follow = false },
             modifier = Modifier.fillMaxSize(),
         )
 

@@ -15,6 +15,7 @@ import com.chargekg.app.data.Station
 import com.chargekg.app.data.StationsState
 import com.chargekg.app.data.ThemeMode
 import com.chargekg.app.domain.Filters
+import com.chargekg.app.domain.heading
 import com.chargekg.app.util.NavApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -88,8 +89,21 @@ class MainViewModel(
 
     fun station(id: String): Station? = container.repository.station(id)
 
-    fun setUserLocation(location: Location?) {
-        _userLocation.value = location
+    /** В bearing кладётся курс для рисования: на стоянке он остаётся прежним. */
+    fun setUserLocation(location: Location) {
+        val last = _userLocation.value
+        // Разовый запрос по таймауту отдаёт старую точку — машину, которая
+        // уже уехала, она вернула бы назад.
+        if (last != null && location.elapsedRealtimeNanos < last.elapsedRealtimeNanos) return
+        _userLocation.value = Location(location).apply {
+            bearing = heading(
+                previous = last?.bearing ?: 0f,
+                reported = if (location.hasBearing()) location.bearing else null,
+                speed = location.speed,
+                shiftM = last?.distanceTo(location) ?: 0f,
+                course = last?.bearingTo(location) ?: 0f,
+            )
+        }
     }
 
     fun setFilters(filters: Filters) = container.settings.setFilters(filters)
