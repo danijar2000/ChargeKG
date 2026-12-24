@@ -154,7 +154,8 @@ class DriveTest {
         routeCode = 503
         ride(1, speed = 0f)
         vm.select(ID)
-        ride(25)
+        // Недолго: через десять секунд после отказа приложение спросит снова.
+        ride(9)
         waitFor { asked.get() == 1 }
         ride(5)
         assertNull(vm.drive.value?.route)
