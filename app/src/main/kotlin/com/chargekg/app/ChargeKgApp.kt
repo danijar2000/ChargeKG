@@ -3,6 +3,7 @@ package com.chargekg.app
 import android.app.Application
 import android.content.Context
 import android.content.res.Resources
+import com.chargekg.app.data.Charge24Proof
 import com.chargekg.app.data.ChargeApi
 import com.chargekg.app.data.LiveSources
 import com.chargekg.app.data.LiveUpdater
@@ -47,7 +48,12 @@ class AppContainer(context: Context, apiUrl: String = BuildConfig.API_BASE_URL) 
     val presence: Presence by lazy { Presence(context, api) }
 
     val liveUpdater: LiveUpdater by lazy {
-        LiveUpdater(LiveSources(http), repository, api, presence)
+        LiveUpdater(
+            LiveSources(http, charge24Proof = Charge24Proof(context, http)),
+            repository,
+            api,
+            presence,
+        )
     }
 
     val updateChecker: UpdateChecker by lazy { UpdateChecker(http) }

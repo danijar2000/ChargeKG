@@ -25,21 +25,24 @@ data class PortStatus(
  * charge-server (`internal/source`). Правила разбора обязаны совпадать с ним:
  * идентификатор разъёма собирается здесь и там независимо.
  *
- * Charge24 здесь нет намеренно: сеть закрыла выдачу нашему серверу, и без её
- * согласия ходить к ней в обход, с телефонов, нельзя.
+ * Charge24 отвечает только с station proof в X-Turnstile-Token. Proof
+ * получается в WebView на телефоне ([Charge24Proof]) и переиспользуется,
+ * пока не истечёт.
  */
 class LiveSources(
     private val client: OkHttpClient,
     private val urls: Map<Network, String> = URLS,
+    private val charge24Proof: Charge24ProofSource? = null,
 ) {
     val networks: Set<Network> get() = urls.keys
 
     suspend fun fetch(network: Network): List<PortStatus> = withContext(Dispatchers.IO) {
+        if (network == Network.CHARGE24) return@withContext fetchCharge24()
         val request = Request.Builder().url(urls.getValue(network)).apply {
             when (network) {
                 Network.SPARK -> {
                     header("tenant", "spark")
-                    post(SPARK_QUERY.toRequestBody("application/json".toMediaType()))
+                    post(SPARK_QUERY.toRequestBody(JSON))
                 }
                 // Без любого из трёх заголовков сеть отвечает 500.
                 Network.EVION -> {
@@ -57,15 +60,108 @@ class LiveSources(
         parseLive(network, body)
     }
 
+    /**
+     * Charge24 — GraphQL с RxDB-репликацией: limit ≤ 50, checkpoint обязателен,
+     * в выборке нужны success и error. Тянем все страницы, как сервер, и
+     * собираем статусы; при отказе proof сбрасываем его, чтобы следующий
+     * заход получил новый.
+     */
+    private suspend fun fetchCharge24(): List<PortStatus> {
+        val proofSource = charge24Proof
+            ?: throw IOException("charge24: нет способа получить station proof")
+        val proof = proofSource.get()
+        val url = urls.getValue(Network.CHARGE24)
+        val documents = LinkedHashMap<String, JSONObject>()
+        var checkpointId = ""
+        var checkpointUpdatedAt = 0.0
+        var done = false
+
+        for (page in 0 until CHARGE24_MAX_PAGES) {
+            val variables = JSONObject()
+                .put(
+                    "c",
+                    JSONObject()
+                        .put("id", checkpointId)
+                        .put("updatedAt", checkpointUpdatedAt),
+                )
+                .put("l", CHARGE24_PAGE)
+            val payload = JSONObject()
+                .put("query", CHARGE24_QUERY)
+                .put("variables", variables)
+                .toString()
+            val request = Request.Builder().url(url)
+                .header("accept", "application/json")
+                .header("X-App-Version", CHARGE24_VERSION)
+                .header("X-App-Platform", "android")
+                .header("User-Agent", CHARGE24_USER_AGENT)
+                .header("X-Turnstile-Token", proof)
+                .post(payload.toRequestBody(JSON))
+                .build()
+            val body = client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    if (response.code == 401 || response.code == 403) proofSource.invalidate()
+                    throw IOException("charge24: HTTP ${response.code}")
+                }
+                response.body?.string().orEmpty()
+            }
+            val root = try {
+                JSONObject(body)
+            } catch (e: Exception) {
+                throw IOException("charge24: не разобрать ответ GraphQL", e)
+            }
+            root.optJSONArray("errors")?.let { errors ->
+                val error = errors.optJSONObject(0)
+                val code = error?.optJSONObject("extensions")?.optInt("code") ?: 0
+                if (code == 202 || code == 517) proofSource.invalidate()
+                val message = error?.optString("message").orEmpty().ifEmpty { "неизвестная ошибка" }
+                throw IOException("charge24: $message${if (code != 0) " ($code)" else ""}")
+            }
+            val block = root.optJSONObject("data")?.optJSONObject("pullPoint")
+                ?: throw IOException("charge24: пустой ответ")
+            val pageDocs = block.optJSONArray("documents")
+            val count = pageDocs?.length() ?: 0
+            for (i in 0 until count) {
+                val doc = pageDocs!!.getJSONObject(i)
+                val id = doc.optString("id")
+                if (id.isNotEmpty()) documents[id] = doc
+            }
+            val checkpoint = block.optJSONObject("checkpoint")
+            val nextId = checkpoint?.optString("id").orEmpty()
+            val nextUpdatedAt = checkpoint?.optDouble("updatedAt", 0.0) ?: 0.0
+            if (count < CHARGE24_PAGE || checkpoint == null ||
+                (nextId == checkpointId && nextUpdatedAt == checkpointUpdatedAt)
+            ) {
+                done = true
+                break
+            }
+            checkpointId = nextId
+            checkpointUpdatedAt = nextUpdatedAt
+        }
+        if (!done) throw IOException("charge24: список не закончился за $CHARGE24_MAX_PAGES страниц")
+        return parseCharge24Documents(documents.values)
+    }
+
     companion object {
+        private val JSON = "application/json".toMediaType()
+
         private val SPARK_QUERY = JSONObject()
             .put("query", "{ChargingStations(excludeTestCS:true){id connected evses{connectors{id status}}}}")
             .toString()
+
+        private const val CHARGE24_VERSION = "4.3.3"
+        private const val CHARGE24_USER_AGENT = "Charge24/$CHARGE24_VERSION (android)"
+        private const val CHARGE24_PAGE = 50
+        private const val CHARGE24_MAX_PAGES = 40
+        private const val CHARGE24_QUERY =
+            "query(\$c:PointInputCheckpoint!,\$l:Int){pullPoint(checkpoint:\$c,limit:\$l){" +
+                "success error checkpoint{id updatedAt} documents{id status deleted " +
+                "connectors{connectorId status} locationGroup{id}}}}"
 
         private val URLS = mapOf(
             Network.SPARK to "https://api.itcharge.ru/graphql/v1",
             Network.WEWAY to "https://users.weway.tech/api/v1/stations/?size=500",
             Network.EVION to "https://electrifly.ru/api/location/list",
+            Network.CHARGE24 to "https://charge24.app/graphql",
             Network.REDPAY to "https://ocpp.charge.redpay.kg/api/v1/locations/?include_stations=true",
             Network.ECOAUTO to "https://api.ecoauto.kg/api/v1/stations",
         )
@@ -134,7 +230,39 @@ fun parseLive(network: Network, body: String): List<PortStatus> {
             }
         }
 
-        Network.CHARGE24 -> throw IOException("charge24: прямых запросов нет")
+        Network.CHARGE24 -> {
+            val docs = JSONObject(body)
+                .optJSONObject("data")
+                ?.optJSONObject("pullPoint")
+                ?.optJSONArray("documents")
+            val list = ArrayList<JSONObject>()
+            for (i in 0 until (docs?.length() ?: 0)) list += docs!!.getJSONObject(i)
+            out += parseCharge24Documents(list)
+        }
+    }
+    return out
+}
+
+/** Разбирает документы Charge24 в те же идентификаторы, что собирает сервер. */
+fun parseCharge24Documents(documents: Collection<JSONObject>): List<PortStatus> {
+    val out = ArrayList<PortStatus>()
+    for (doc in documents) {
+        if (doc.optBoolean("deleted")) continue
+        val pointId = doc.optString("id")
+        if (pointId.isEmpty()) continue
+        val active = doc.optString("status") == "active"
+        val groupId = doc.optJSONObject("locationGroup")?.optString("id").orEmpty()
+        val station = groupId.ifEmpty { pointId }
+        doc.optJSONArray("connectors").each { c ->
+            if (!c.has("connectorId") || c.isNull("connectorId")) return@each
+            val connectorId = c.optInt("connectorId")
+            val raw = c.optString("status")
+            out += PortStatus(
+                "charge24:$station#$pointId:$connectorId",
+                raw,
+                portState(raw, active),
+            )
+        }
     }
     return out
 }

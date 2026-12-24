@@ -38,6 +38,14 @@
         android:supportsRtl="false"
         android:theme="@style/Theme.ChargeKG">
 
+        <!-- Невидимая проверка Cloudflare для запросов к Charge24. -->
+        <activity
+            android:name=".data.Charge24ChallengeActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@style/Theme.ChargeKG.Transparent" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
