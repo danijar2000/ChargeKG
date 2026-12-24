@@ -164,6 +164,7 @@ class LiveSources(
             Network.CHARGE24 to "https://charge24.app/graphql",
             Network.REDPAY to "https://ocpp.charge.redpay.kg/api/v1/locations/?include_stations=true",
             Network.ECOAUTO to "https://api.ecoauto.kg/api/v1/stations",
+            Network.EVOX to "https://ezs.sitelectro.com/api/bff/v1/MapData/compressed",
         )
     }
 }
@@ -227,6 +228,15 @@ fun parseLive(network: Network, body: String): List<PortStatus> {
             val online = st.optBoolean("online")
             st.optJSONArray("connectors").each { c ->
                 add(st.getString("id"), c.getInt("connector_id").toString(), c.optString("status"), online)
+            }
+        }
+
+        Network.EVOX -> JSONObject(body).getJSONArray("Data").each { st ->
+            // NO_CONNECT — отключённая стойка: её коннекторы отдают последний
+            // известный статус, поэтому гасим их тем же приёмом, что на сервере.
+            val active = st.optString("Status") != "NO_CONNECT"
+            st.optJSONArray("Connectors").each { c ->
+                add(st.getString("ChargePointId"), c.getString("Id"), c.optString("StatusForUser"), active)
             }
         }
 

@@ -155,6 +155,12 @@ class LiveTest {
             PortStatus("ecoauto:x#2", "free", PortState.OFFLINE),
             one(Network.ECOAUTO, """{"items":[{"id":"x","online":false,"connectors":[{"connector_id":2,"status":"free"}]}]}"""),
         )
+        // Стойка NO_CONNECT: коннектор отдал AVAILABLE, но станция без связи.
+        assertEquals(
+            PortStatus("evox:cp#c1", "AVAILABLE", PortState.OFFLINE),
+            one(Network.EVOX, """{"Data":[{"ChargePointId":"cp","Status":"NO_CONNECT",
+                "Connectors":[{"Id":"c1","StatusForUser":"AVAILABLE"}]}]}"""),
+        )
     }
 
     private companion object {

@@ -29,7 +29,11 @@ enum class Network(val id: String, val title: String, val pkg: String, val schem
     // со схемой `tazatok`, но ссылки на конкретную станцию у сети нет (как у
     // EVION/We way/RedPay), поэтому scheme=null: приложение открываем по имени
     // пакета. Схему не ставим, пока открытие станции не проверено на устройстве.
-    ECOAUTO("ecoauto", "TazaTok", "com.aits.tazatok", null);
+    ECOAUTO("ecoauto", "TazaTok", "com.aits.tazatok", null),
+
+    // EVOX (оператор «Евокс», evox.kg). Своей browsable-схемы в манифесте нет:
+    // только ссылки на sitronics.com, карточку станции ими не открыть.
+    EVOX("evox", "EVOX", "com.evox.app", null);
 
     companion object {
         fun of(id: String): Network? = entries.firstOrNull { it.id == id }
