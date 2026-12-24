@@ -141,6 +141,8 @@
     <string name="drive_title">Driving</string>
     <string name="drive_hint">Looking for the nearest station ahead…</string>
     <string name="drive_nearest">Nearest ahead: %1$s</string>
+    <string name="drive_free">%1$d of %2$d free</string>
+    <string name="drive_no_free">You are heading here, but no ports are free right now</string>
     <string name="drive_stop">End trip</string>
     <string name="drive_arrived">You have arrived</string>
 </resources>

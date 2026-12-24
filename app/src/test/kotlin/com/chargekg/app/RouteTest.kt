@@ -44,4 +44,14 @@ class RouteTest {
         assertEquals(1, back.snap(LatLng(42.005, 74.0), 1, 3000.0).index)
         assertTrue(back.leftAt(1) > 2000)
     }
+
+    @Test
+    fun `дорога кончается раньше станции, стоящей во дворе`() {
+        val yard = Route(listOf(LatLng(42.0, 74.0), LatLng(42.01, 74.0), LatLng(42.0103, 74.0)), 1100, 100)
+        assertEquals(0.0, yard.progress(LatLng(42.01, 74.0)).roadM, 1.0)
+        assertEquals(556.0, yard.progress(LatLng(42.005, 74.0)).roadM, 2.0)
+        // Линии нет — конец дороги неизвестен, считаем до самой станции.
+        val bare = Route(listOf(LatLng(42.0, 74.0), LatLng(42.01, 74.0)), 1100, 100)
+        assertEquals(556.0, bare.progress(LatLng(42.005, 74.0)).roadM, 2.0)
+    }
 }
