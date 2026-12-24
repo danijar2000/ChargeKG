@@ -50,6 +50,14 @@ class LiveSources(
                     header("user-agent", "kg.evion.app")
                     header("protocol", "kg.evion.app|1.7.0|112|android|33")
                 }
+                // Платформа общая для нескольких сетей и различает их по этому
+                // номеру: без него отвечает 400.
+                Network.EVOX -> {
+                    header("accept", "application/json")
+                    header("MobileAppId", "77777777-5933-4ae9-a001-38d33334f9e1")
+                    header("MobileOs", "android")
+                    header("MobileAppVersion", "1.1.2")
+                }
                 else -> header("accept", "application/json")
             }
         }.build()

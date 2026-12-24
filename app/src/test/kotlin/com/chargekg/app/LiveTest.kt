@@ -135,6 +135,21 @@ class LiveTest {
     }
 
     @Test
+    fun `EVOX спрашивают с номером приложения — без него сеть отвечает отказом`() = runTest {
+        MockWebServer().use { evox ->
+            evox.enqueue(
+                MockResponse().setBody(
+                    """{"Data":[{"ChargePointId":"cp","Status":"AVAILABLE",
+                        "Connectors":[{"Id":"c","StatusForUser":"AVAILABLE"}]}]}"""
+                )
+            )
+            val sources = LiveSources(OkHttpClient(), mapOf(Network.EVOX to evox.url("/").toString()))
+            assertEquals(listOf("evox:cp#c"), sources.fetch(Network.EVOX).map { it.id })
+            assertEquals("77777777-5933-4ae9-a001-38d33334f9e1", evox.takeRequest().getHeader("MobileAppId"))
+        }
+    }
+
+    @Test
     fun `идентификаторы разъёмов собираются так же, как на сервере`() {
         fun one(network: Network, body: String) = parseLive(network, body).single()
         assertEquals(
