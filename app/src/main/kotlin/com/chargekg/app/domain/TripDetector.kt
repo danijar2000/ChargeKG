@@ -1,7 +1,7 @@
 package com.chargekg.app.domain
 
 /** С этой скорости (м/с, 18 км/ч) человек едет, а не идёт. */
-private const val DRIVE_SPEED = 5f
+const val DRIVE_SPEED = 5f
 
 /** Столько чистого движения нужно, чтобы признать поездку. */
 private const val DRIVE_MS = 7_000L

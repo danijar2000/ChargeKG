@@ -12,8 +12,12 @@ fun metersBetween(a: LatLng, b: LatLng): Double =
 
 private const val M_PER_DEG = 111_320.0
 
-/** Где машина относительно маршрута: насколько в стороне и сколько осталось. */
-data class Progress(val offM: Double, val leftM: Int, val leftS: Int)
+/**
+ * Где машина относительно маршрута: насколько в стороне и сколько осталось.
+ * [roadM] — сколько осталось самой дороги: последний отрезок линии ведёт от
+ * неё к станции, которая часто стоит во дворе.
+ */
+data class Progress(val offM: Double, val leftM: Int, val leftS: Int, val roadM: Double)
 
 /** Место на линии: отрезок, доля его длины и насколько точка в стороне. */
 data class Snap(val index: Int, val t: Double, val offM: Double)
@@ -51,7 +55,9 @@ class Route(val points: List<LatLng>, private val meters: Int, private val secon
         else tail[s.index + 1] + (tail[s.index] - tail[s.index + 1]) * (1 - s.t)
         // Длину и время знает сервер, линия даёт лишь долю пройденного.
         val share = if (tail.isEmpty() || tail[0] == 0.0) 0.0 else left / tail[0]
-        return Progress(s.offM, (meters * share).roundToInt(), (seconds * share).roundToInt())
+        // Сервер не прислал линию — где кончается дорога, неизвестно.
+        val road = if (points.size <= 2) left else (left - tail[points.size - 2]).coerceAtLeast(0.0)
+        return Progress(s.offM, (meters * share).roundToInt(), (seconds * share).roundToInt(), road)
     }
 }
 

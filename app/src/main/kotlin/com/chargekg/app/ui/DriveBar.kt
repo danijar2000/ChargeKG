@@ -17,6 +17,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chargekg.app.R
+import com.chargekg.app.data.Station
 import com.chargekg.app.util.formatDistance
 import com.chargekg.app.util.formatDuration
 
@@ -53,10 +54,30 @@ fun DriveBar(drive: Drive, onStop: () -> Unit) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                drive.station?.let { Availability(it) }
             }
             IconButton(onClick = onStop) {
                 Icon(AppIcons.Close, contentDescription = stringResource(R.string.drive_stop))
             }
         }
     }
+}
+
+/** Ждут ли там свободные порты: об этом лучше узнать в пути, а не на месте. */
+@Composable
+private fun Availability(station: Station) {
+    val free = station.free
+    Text(
+        when {
+            free == null -> stringResource(R.string.station_unknown_busy)
+            free > 0 -> stringResource(R.string.drive_free, free, station.total)
+            else -> stringResource(R.string.drive_no_free)
+        },
+        style = MaterialTheme.typography.bodyMedium,
+        color = when {
+            free == null -> MaterialTheme.colorScheme.onSurfaceVariant
+            free > 0 -> StatusColors.free
+            else -> StatusColors.busy
+        },
+    )
 }

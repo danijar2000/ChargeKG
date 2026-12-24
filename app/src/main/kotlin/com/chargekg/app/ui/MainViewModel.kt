@@ -18,6 +18,7 @@ import com.chargekg.app.domain.Filters
 import com.chargekg.app.domain.LatLng
 import com.chargekg.app.domain.Route
 import com.chargekg.app.domain.TRIP_END_MS
+import com.chargekg.app.domain.DRIVE_SPEED
 import com.chargekg.app.domain.TripDetector
 import com.chargekg.app.domain.heading
 import com.chargekg.app.domain.metersBetween
@@ -59,8 +60,21 @@ data class Drive(
     val auto: Boolean = false,
 )
 
-/** Ближе этого к станции поездка закончена. */
-private const val ARRIVE_M = 50
+/** Осталось столько — приехали, даже если машина ещё катится. */
+private const val ARRIVE_M = 20
+
+/**
+ * Станция во дворе или спутники ошиблись: дорога к ней кончилась либо машина
+ * встала — в этих пределах тоже приехали.
+ */
+private const val ARRIVE_NEAR_M = 50
+private const val ARRIVE_STOP_MS = 5_000L
+
+/** Отъехали от станции на столько — значит, едем дальше. */
+private const val LEAVE_M = 60
+
+/** Простояли столько — это была зарядка, и дальше уже новая поездка. */
+private const val STAY_MS = 60_000L
 
 /** Станция так близко — человек уже на ней, и везти его туда не нужно. */
 private const val AT_STATION_M = 150
@@ -74,8 +88,9 @@ private const val REROUTE_MS = 10_000L
 /** Медленнее этого (м/с) курс GPS случаен, и дорогу по нему не строим. */
 private const val HEADING_SPEED = 3f
 
-/** Столько стоим у станции, выбранной не человеком, — значит, приехали к ней. */
-private const val AUTO_ARRIVE_MS = 30_000L
+/** Как часто в поездке узнаём занятость станции: у самой сети и у сервера. */
+private const val LIVE_MS = 60_000L
+private const val STATUS_MS = 180_000L
 
 /** Станцию, выбранную раньше, целью поездки уже не считаем. */
 private const val TARGET_MS = 30 * 60_000L
@@ -109,6 +124,14 @@ class MainViewModel(
     private var routeJob: Job? = null
     private var routeAskedAt = 0L
 
+    /** Занятость цели в общем списке, когда её смотрели в последний раз. */
+    private var known: Station? = null
+    private var liveAskedAt = 0L
+    private var statusAskedAt = 0L
+
+    /** Поездка, которая кончилась у станции: проедут мимо — продолжится. */
+    private var arrivedBy: Drive? = null
+
     /** Предыдущий запрос ближайших отменяется: иначе ответы приходят вразнобой. */
     private var nearestJob: Job? = null
 
@@ -116,6 +139,46 @@ class MainViewModel(
         viewModelScope.launch {
             container.repository.loadFromCache()
             container.repository.refresh()
+        }
+        viewModelScope.launch { stations.collect { syncStation() } }
+    }
+
+    /**
+     * Занятость цели меняется, пока едем. Найденную нами станцию, которую
+     * заняли, меняем на другую; выбранную человеком — только показываем.
+     */
+    private fun syncStation() {
+        val drive = _drive.value ?: return
+        val target = drive.station ?: return
+        val fresh = station(target.id) ?: return
+        // Список мог быть старше ответа, по которому станцию выбрали: берём из
+        // него только то, что изменилось уже в пути.
+        val before = known
+        if (before != null && fresh.free == before.free && fresh.busy == before.busy &&
+            fresh.offline == before.offline
+        ) return
+        known = fresh
+        val now = target.copy(
+            free = fresh.free, busy = fresh.busy, offline = fresh.offline,
+            total = fresh.total, statusStale = fresh.statusStale,
+        )
+        _drive.value = drive.copy(station = now)
+        val here = _userLocation.value ?: return
+        val taken = now.free == 0 && target.free != 0
+        if (drive.auto && (taken || !prefs.value.filters.matches(now))) {
+            routeJob?.cancel()
+            findStation(here)
+        }
+    }
+
+    private fun refreshTarget(station: Station, now: Long) {
+        if (now - liveAskedAt >= LIVE_MS) {
+            liveAskedAt = now
+            station.network?.let { refreshLive(setOf(it)) }
+        }
+        if (now - statusAskedAt >= STATUS_MS) {
+            statusAskedAt = now
+            refresh()
         }
     }
 
@@ -143,6 +206,7 @@ class MainViewModel(
 
     /** Выбранная станция — цель поездки: закрытие карточки цель не снимает. */
     private fun aim(id: String) {
+        arrivedBy = null
         val station = station(id)
         val here = _userLocation.value
         // Карточку открывают и у самой станции, когда зарядились и уезжают.
@@ -167,6 +231,7 @@ class MainViewModel(
     fun mapTouched() = trip.restart()
 
     fun stopDrive() {
+        arrivedBy = null
         routeJob?.cancel()
         _drive.value = null
         saved[KEY_TARGET] = null
@@ -177,6 +242,14 @@ class MainViewModel(
         val now = here.elapsedRealtimeNanos / 1_000_000
         val driving = trip.onFix(now, if (here.hasSpeed()) here.speed else null, here.accuracy)
         val drive = _drive.value
+        val past = arrivedBy
+        if (drive == null && past?.station != null) {
+            if (trip.idleMs(now) < STAY_MS) {
+                if (here.speed >= DRIVE_SPEED && airM(here, past.station) > LEAVE_M) goOn(past, past.station, here)
+                return
+            }
+            arrivedBy = null
+        }
         when {
             drive == null -> if (driving) {
                 val station = target()
@@ -200,7 +273,7 @@ class MainViewModel(
      * Ближайшая станция по ходу движения. Сервер ведёт машину по курсу до
      * первого места, где можно свернуть, и считает дороги уже оттуда.
      */
-    private fun findStation(here: Location) {
+    private fun findStation(here: Location, except: String? = null) {
         val filters = prefs.value.filters
         if (filters.excludesEverything) return
         routeAskedAt = here.elapsedRealtimeNanos / 1_000_000
@@ -212,13 +285,18 @@ class MainViewModel(
             }
             // У какой стоим или только что проехали — та не нужна.
             val near = container.repository.withLive(found.stations)
-                .filter { airM(here, it) > AT_STATION_M && filters.matches(it) }
+                .filter { it.id != except && airM(here, it) > AT_STATION_M && filters.matches(it) }
             // Занятость неизвестна — станция годится, а вот заведомо занятая нет.
             val station = near.firstOrNull { it.free != 0 } ?: near.firstOrNull() ?: return@launch
             val drive = _drive.value ?: return@launch
             if (drive.station != null && !drive.auto) return@launch
             val now = _userLocation.value ?: here
-            if (drive.station?.id == station.id) askRoute(station, now) else driveTo(station, now, auto = true)
+            if (drive.station?.id == station.id) {
+                _drive.value = drive.copy(station = station)
+                askRoute(station, now)
+            } else {
+                driveTo(station, now, auto = true)
+            }
         }
     }
 
@@ -235,23 +313,47 @@ class MainViewModel(
 
     private fun driveTo(station: Station, here: Location, auto: Boolean = false) {
         routeJob?.cancel()
+        known = station(station.id)
         _drive.value = Drive(station, leftM = airM(here, station), auto = auto)
         askRoute(station, here)
     }
 
     private fun advance(drive: Drive, station: Station, here: Location, now: Long) {
+        refreshTarget(station, now)
         val air = airM(here, station)
-        // Мимо станции, которую человек не выбирал, он может просто проезжать.
-        if (air <= ARRIVE_M && (!drive.auto || trip.idleMs(now) >= AUTO_ARRIVE_MS)) {
-            stopDrive()
-            _arrived.tryEmit(Unit)
+        val progress = drive.route?.progress(here.toLatLng())
+        val roadEnded = progress != null && progress.offM <= OFF_ROUTE_M && progress.roadM <= ARRIVE_M
+        if (air <= ARRIVE_M || air <= ARRIVE_NEAR_M && (roadEnded || trip.idleMs(now) >= ARRIVE_STOP_MS)) {
+            arrive(drive)
             return
         }
-        val progress = drive.route?.progress(here.toLatLng())
         _drive.value = if (progress == null) drive.copy(leftM = air)
         else drive.copy(leftM = progress.leftM, leftS = progress.leftS)
         val lost = progress == null || progress.offM > maxOf(OFF_ROUTE_M, here.accuracy.toDouble())
         if (lost && mayAsk(now)) if (drive.auto) findStation(here) else askRoute(station, here)
+    }
+
+    private fun arrive(drive: Drive) {
+        routeJob?.cancel()
+        _drive.value = null
+        saved[KEY_TARGET] = null
+        trip.restart()
+        arrivedBy = drive
+        _arrived.tryEmit(Unit)
+    }
+
+    /**
+     * Проехали мимо. К станции, которую выбрал человек, ведём обратно: он мог
+     * пропустить въезд. Найденную нами оставляем позади и ищем следующую.
+     */
+    private fun goOn(past: Drive, station: Station, here: Location) {
+        arrivedBy = null
+        if (past.auto) {
+            _drive.value = Drive()
+            findStation(here, except = station.id)
+        } else {
+            driveTo(station(station.id) ?: station, here)
+        }
     }
 
     private fun askRoute(station: Station, here: Location) {

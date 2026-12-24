@@ -144,6 +144,8 @@
     <string name="drive_title">В пути</string>
     <string name="drive_hint">Ищем ближайшую станцию по пути…</string>
     <string name="drive_nearest">Ближайшая по пути: %1$s</string>
+    <string name="drive_free">Свободно %1$d из %2$d</string>
+    <string name="drive_no_free">Едете сюда, но свободных портов сейчас нет</string>
     <string name="drive_stop">Завершить поездку</string>
     <string name="drive_arrived">Вы на месте</string>
 </resources>

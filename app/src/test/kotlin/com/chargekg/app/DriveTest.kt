@@ -4,6 +4,8 @@ import android.location.Location
 import android.os.Looper
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
+import com.chargekg.app.data.Network
+import com.chargekg.app.data.PortState
 import com.chargekg.app.domain.Filters
 import com.chargekg.app.pb.NearestList
 import com.chargekg.app.pb.NearestStation
@@ -116,9 +118,15 @@ class DriveTest {
         assertTrue(vm.drive.value!!.leftM < before)
         assertEquals(1, asked.get())
 
-        // Доехали — поездка закрывается и сама заново не начинается.
-        ride(200)
+        // Двадцать метров до станции — приехали, хотя машина ещё едет.
+        while (lat < 42.7997) ride(1)
+        assertNotNull(vm.drive.value)
+        ride(3)
         assertNull(vm.drive.value)
+
+        // Проехали мимо — ведёт обратно к той же станции.
+        ride(8)
+        assertEquals(ID, vm.drive.value?.station?.id)
     }
 
     @Test
@@ -213,17 +221,61 @@ class DriveTest {
     }
 
     @Test
-    fun `мимо найденной нами станции проезжаем, а у стоянки поездка кончается`() {
+    fun `порты заняли в пути — найденную станцию меняем, а выбранную нет`() {
+        val other = pbStation(id = "spark:2").toBuilder().setLng(74.61).build()
+        nearest = listOf(pbStation())
+        ride(10)
+        waitFor { vm.drive.value?.station?.id == ID }
+        assertEquals(2, vm.drive.value?.station?.free)
+
+        nearest = listOf(pbStation(free = 0, busy = 3), other)
+        occupy(PortState.BUSY)
+        waitFor { vm.drive.value?.station?.id == "spark:2" }
+
+        // Выбрали занятую сами: едем к ней и видим, что мест нет.
+        vm.select(ID)
+        assertEquals(0, vm.drive.value?.station?.free)
+        occupy(PortState.OFFLINE)
+        waitFor { vm.drive.value?.station?.offline == 1 }
+        assertEquals(ID, vm.drive.value?.station?.id)
+    }
+
+    private fun occupy(state: PortState) =
+        ApplicationProvider.getApplicationContext<ChargeKgApp>().container.repository
+            .applyLive(Network.SPARK, mapOf("$ID#1" to state))
+
+    @Test
+    fun `проехали мимо найденной станции — ищем следующую`() {
         nearest = listOf(pbStation())
         lat = 42.796
         ride(10)
-        waitFor { vm.drive.value?.station != null }
-        while (lat < 42.7998) ride(1)
-        assertNotNull(vm.drive.value)
-        ride(20, speed = 0f)
-        assertNotNull(vm.drive.value)
-        ride(15, speed = 0f)
+        waitFor { vm.drive.value?.station?.id == ID }
+        while (lat < 42.8) ride(1)
         assertNull(vm.drive.value)
+
+        nearest = listOf(pbStation(), pbStation(id = "spark:2").toBuilder().setLat(42.82).build())
+        ride(8)
+        waitFor { vm.drive.value?.station?.id == "spark:2" }
+    }
+
+    @Test
+    fun `встали в сорока метрах от станции — тоже приехали`() {
+        nearest = listOf(pbStation())
+        lat = 42.796
+        ride(10)
+        waitFor { vm.drive.value?.station?.id == ID }
+        while (lat < 42.79964) ride(1)
+        assertNotNull(vm.drive.value)
+        ride(6, speed = 0f)
+        assertNull(vm.drive.value)
+
+        // Зарядились и уехали — это новая поездка, а не возврат сюда.
+        ride(90, speed = 0f)
+        nearest = emptyList()
+        ride(5)
+        assertNull(vm.drive.value)
+        ride(5)
+        assertNull(vm.drive.value?.station)
     }
 
     private companion object {

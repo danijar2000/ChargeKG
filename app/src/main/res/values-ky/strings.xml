@@ -142,6 +142,8 @@
     <string name="drive_title">Жолдо</string>
     <string name="drive_hint">Жолдогу эң жакын станцияны издеп жатабыз…</string>
     <string name="drive_nearest">Жолдогу эң жакыны: %1$s</string>
+    <string name="drive_free">Бош: %1$d / %2$d</string>
+    <string name="drive_no_free">Бул жакка бара жатасыз, бирок азыр бош порт жок</string>
     <string name="drive_stop">Сапарды бүтүрүү</string>
     <string name="drive_arrived">Жеттиңиз</string>
 </resources>
