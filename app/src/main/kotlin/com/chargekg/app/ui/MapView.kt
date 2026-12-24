@@ -31,6 +31,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.chargekg.app.BuildConfig
 import com.chargekg.app.data.Station
 import com.chargekg.app.domain.Cluster
+import com.chargekg.app.domain.LatLng
+import com.chargekg.app.domain.Route
 import com.chargekg.app.domain.SPLIT_ZOOM
 import com.chargekg.app.domain.groupNearby
 import com.chargekg.app.domain.separate
@@ -125,13 +127,20 @@ private const val MOVE_MS = 950L
  * канве, без битмапов и маркеров: ей не нужны клики, а зачистка меток по типу
  * Marker её не заденет.
  */
-private class MeOverlay(private val density: Float, private val map: MapView) : Overlay() {
+private class MeOverlay(
+    private val density: Float,
+    private val map: MapView,
+    private val line: RouteOverlay,
+) : Overlay() {
     /** Карта едет вместе с машиной. */
     var follow = false
         set(value) {
             field = value
             if (value) keepCentered()
         }
+
+    /** В поездке карта повёрнута так, что дорога впереди — вверху экрана. */
+    var headingUp = false
 
     /** Пока палец на экране, карту двигает только человек. */
     var touching = false
@@ -193,6 +202,7 @@ private class MeOverlay(private val density: Float, private val map: MapView) : 
 
     private fun place(at: GeoPoint, heading: Float) {
         point = at
+        line.car = LatLng(at.latitude, at.longitude)
         bearing = (heading + 360f) % 360f
         keepCentered()
         map.invalidate()
@@ -200,7 +210,9 @@ private class MeOverlay(private val density: Float, private val map: MapView) : 
 
     private fun keepCentered() {
         // Карта уже летит к человеку по кнопке — не перебиваем её на полпути.
-        if (follow && !touching && !map.isAnimating) point?.let { map.controller.setCenter(it) }
+        if (!follow || touching || map.isAnimating) return
+        if (headingUp) map.setMapOrientation(-bearing, false)
+        point?.let { map.controller.setCenter(it) }
     }
 
     override fun draw(c: Canvas, osmv: MapView, shadow: Boolean) {
@@ -241,17 +253,38 @@ fun StationMap(
     onCamera: () -> Unit,
     me: Location?,
     follow: Boolean,
+    driving: Boolean,
+    route: Route?,
     onLeave: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val resources = LocalContext.current.resources
-    val meOverlay = remember(mapView) { MeOverlay(resources.displayMetrics.density, mapView) }
+    val line = remember(mapView) { RouteOverlay(resources.displayMetrics.density) }
+    val meOverlay = remember(mapView) { MeOverlay(resources.displayMetrics.density, mapView, line) }
     LaunchedEffect(me) {
         if (me == null) return@LaunchedEffect
         if (meOverlay !in mapView.overlays) mapView.overlays.add(meOverlay)
         meOverlay.moveTo(GeoPoint(me.latitude, me.longitude), me.bearing)
     }
     LaunchedEffect(follow) { meOverlay.follow = follow }
+    LaunchedEffect(driving) {
+        meOverlay.headingUp = driving
+        if (!driving) mapView.mapOrientation = 0f
+    }
+    DisposableEffect(driving) {
+        // Навигатор с погасшим экраном бесполезен, а GPS без экрана мы не держим.
+        mapView.keepScreenOn = driving
+        onDispose { mapView.keepScreenOn = false }
+    }
+    DisposableEffect(mapView) {
+        // В самый низ: метки станций и машина должны остаться поверх линии.
+        mapView.overlays.add(0, line)
+        onDispose { mapView.overlays.remove(line) }
+    }
+    LaunchedEffect(route) {
+        line.route = route
+        mapView.invalidate()
+    }
     val leave by rememberUpdatedState(onLeave)
     DisposableEffect(mapView) {
         watchDrag(mapView, onTouch = { meOverlay.touching = it }, onDrag = { leave() })

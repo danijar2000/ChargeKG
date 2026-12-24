@@ -1,0 +1,232 @@
+package com.chargekg.app
+
+import android.location.Location
+import android.os.Looper
+import androidx.lifecycle.SavedStateHandle
+import androidx.test.core.app.ApplicationProvider
+import com.chargekg.app.domain.Filters
+import com.chargekg.app.pb.NearestList
+import com.chargekg.app.pb.NearestStation
+import com.chargekg.app.pb.Route
+import com.chargekg.app.pb.Station
+import com.chargekg.app.ui.MainViewModel
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import java.util.concurrent.atomic.AtomicInteger
+
+/** Поездка целиком: станция из Fixtures стоит в 42.8, 74.6, едем к ней с юга. */
+@RunWith(RobolectricTestRunner::class)
+class DriveTest {
+    private lateinit var server: MockWebServer
+    private lateinit var vm: MainViewModel
+    private val asked = AtomicInteger()
+
+    @Volatile
+    private var routeCode = 200
+
+    /** Ответ /v2/nearest; null — сервер его не дал. */
+    @Volatile
+    private var nearest: List<Station>? = null
+    private val nearestAsked = java.util.concurrent.CopyOnWriteArrayList<String?>()
+    private var seconds = 1_000L
+    private var lat = 42.78
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path!!.startsWith("/v2/stations") -> proto(pbStations(pbStation()))
+                request.path!!.startsWith("/v2/route") -> {
+                    asked.incrementAndGet()
+                    if (routeCode != 200) MockResponse().setResponseCode(routeCode)
+                    else proto(Route.newBuilder().setRoadM(2400).setRoadS(240).build())
+                }
+                request.path!!.startsWith("/v2/nearest") -> {
+                    nearestAsked += request.requestUrl!!.queryParameter("bearing")
+                    nearest?.let { list ->
+                        proto(
+                            NearestList.newBuilder().setRouted(true)
+                                .addAllStations(list.map { NearestStation.newBuilder().setStation(it).build() })
+                                .build()
+                        )
+                    } ?: MockResponse().setResponseCode(503)
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        val app = ApplicationProvider.getApplicationContext<ChargeKgApp>()
+        app.container = AppContainer(app, server.url("/").toString())
+        vm = MainViewModel(app, SavedStateHandle())
+        waitFor { vm.station(ID) != null }
+    }
+
+    @After
+    fun tearDown() = server.shutdown()
+
+    private fun waitFor(done: () -> Boolean) {
+        val until = System.nanoTime() + 5_000_000_000
+        while (!done()) {
+            check(System.nanoTime() < until) { "не дождались" }
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+    }
+
+    /** Секунды езды на север со скоростью [speed] м/с. */
+    private fun ride(count: Int, speed: Float = 10f, lng: Double = 74.6) = repeat(count) {
+        seconds++
+        lat += speed / 111_320.0
+        vm.setUserLocation(Location("gps").apply {
+            latitude = lat
+            longitude = lng
+            accuracy = 5f
+            this.speed = speed
+            elapsedRealtimeNanos = seconds * 1_000_000_000
+        })
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test
+    fun `выбрали станцию, закрыли карточку и поехали — маршрут строится сам`() {
+        ride(1, speed = 0f)
+        vm.select(ID)
+        vm.select(null)
+        ride(4)
+        assertNull(vm.drive.value)
+        ride(6)
+        assertEquals(ID, vm.drive.value?.station?.id)
+        waitFor { vm.drive.value?.route != null }
+
+        val before = vm.drive.value!!.leftM
+        ride(20)
+        assertTrue(vm.drive.value!!.leftM < before)
+        assertEquals(1, asked.get())
+
+        // Доехали — поездка закрывается и сама заново не начинается.
+        ride(200)
+        assertNull(vm.drive.value)
+    }
+
+    @Test
+    fun `съехали с маршрута — дорога строится заново`() {
+        ride(1, speed = 0f)
+        vm.select(ID)
+        ride(25)
+        waitFor { vm.drive.value?.route != null }
+        ride(15, lng = 74.605)
+        waitFor { asked.get() == 2 }
+    }
+
+    @Test
+    fun `без станции едем просто так, а выбранная в пути становится целью`() {
+        ride(25)
+        assertNotNull(vm.drive.value)
+        assertNull(vm.drive.value?.station)
+        vm.select(ID)
+        assertEquals(ID, vm.drive.value?.station?.id)
+        waitFor { vm.drive.value?.route != null }
+    }
+
+    @Test
+    fun `сервер не дал маршрут — поездка идёт, спрашиваем не чаще раза в десять секунд`() {
+        routeCode = 503
+        ride(1, speed = 0f)
+        vm.select(ID)
+        ride(25)
+        waitFor { asked.get() == 1 }
+        ride(5)
+        assertNull(vm.drive.value?.route)
+        assertTrue(vm.drive.value!!.leftM > 0)
+        assertEquals(1, asked.get())
+    }
+
+    @Test
+    fun `завершили сами — поездка не возвращается, пока не выбрали станцию`() {
+        ride(25)
+        vm.stopDrive()
+        ride(60)
+        assertNull(vm.drive.value)
+        vm.select(ID)
+        ride(25)
+        assertEquals(ID, vm.drive.value?.station?.id)
+    }
+
+    @Test
+    fun `станция, у которой стоим, целью не становится`() {
+        lat = 42.8
+        ride(1, speed = 0f)
+        vm.select(ID)
+        vm.select(null)
+        ride(25)
+        assertNotNull(vm.drive.value)
+        assertNull(vm.drive.value?.station)
+    }
+
+    @Test
+    fun `станцию не выбирали — едем к ближайшей по ходу, минуя занятую`() {
+        val busy = pbStation(id = "spark:2", free = 0).toBuilder().setLng(74.59).build()
+        nearest = listOf(busy, pbStation())
+        ride(10)
+        waitFor { vm.drive.value?.route != null }
+        assertEquals(ID, vm.drive.value?.station?.id)
+        assertTrue(vm.drive.value!!.auto)
+        // Едем на север — это курс 0.
+        assertEquals(listOf<String?>("0"), nearestAsked.toList())
+
+        // Свернули — станция ищется заново.
+        ride(15, lng = 74.605)
+        waitFor { nearestAsked.size == 2 }
+
+        // Нажали на неё сами — больше не меняем.
+        vm.select(ID)
+        assertEquals(false, vm.drive.value?.auto)
+    }
+
+    @Test
+    fun `фильтр сменили в дороге — станция подбирается под него сразу`() {
+        nearest = listOf(pbStation())
+        ride(10)
+        waitFor { vm.drive.value?.station?.id == ID }
+        nearest = listOf(pbStation(), pbStation(id = "evion:2").toBuilder().setLng(74.61).build())
+        vm.setFilters(Filters(networksOff = setOf("spark")))
+        assertNull(vm.drive.value?.station)
+        waitFor { vm.drive.value?.station?.id == "evion:2" }
+
+        // Выбранную человеком фильтр не отменяет.
+        vm.select(ID)
+        vm.setFilters(Filters(networksOff = setOf("spark", "evion")))
+        assertEquals(ID, vm.drive.value?.station?.id)
+    }
+
+    @Test
+    fun `мимо найденной нами станции проезжаем, а у стоянки поездка кончается`() {
+        nearest = listOf(pbStation())
+        lat = 42.796
+        ride(10)
+        waitFor { vm.drive.value?.station != null }
+        while (lat < 42.7998) ride(1)
+        assertNotNull(vm.drive.value)
+        ride(20, speed = 0f)
+        assertNotNull(vm.drive.value)
+        ride(15, speed = 0f)
+        assertNull(vm.drive.value)
+    }
+
+    private companion object {
+        const val ID = "spark:1"
+    }
+}

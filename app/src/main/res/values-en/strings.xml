@@ -94,7 +94,7 @@
     <string name="about_pin1">The ring is split by the number of ports: green — free, red — busy, grey — offline. The centre shows the total number of ports.</string>
     <string name="about_pin2">If a network stops responding, the ring turns entirely grey: showing stale availability as current would be misleading.</string>
     <string name="about_sends_h">What the app sends</string>
-    <string name="about_sends">To the ChargeKG server: a random number for this installation, the app and Android versions, and your location if you allowed access to it. Only the latest location is kept, no history. Station availability received from the networks is sent there too, so everyone sees it.</string>
+    <string name="about_sends">To the ChargeKG server: a random number for this installation, the app and Android versions, and your location if you allowed access to it. Only the latest location is kept, no history. While you drive, your location and direction are also sent to find a station and build the route; they are not stored. Station availability received from the networks is sent there too, so everyone sees it.</string>
     <string name="about_price_h">Prices</string>
     <string name="about_price">Shown exactly as the networks report them. Time-of-day discounts are not part of that data — check the network\'s own app.</string>
     <string name="about_version">Version %1$s</string>
@@ -137,4 +137,10 @@
     <string name="station_status_line">%1$d free · %2$d busy · %3$d offline</string>
     <string name="station_merged_show">Show list</string>
     <string name="station_merged_hide">Hide list</string>
+
+    <string name="drive_title">Driving</string>
+    <string name="drive_hint">Looking for the nearest station ahead…</string>
+    <string name="drive_nearest">Nearest ahead: %1$s</string>
+    <string name="drive_stop">End trip</string>
+    <string name="drive_arrived">You have arrived</string>
 </resources>

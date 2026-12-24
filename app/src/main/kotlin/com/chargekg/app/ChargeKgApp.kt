@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit
  * Hilt/Dagger здесь не нужны: шесть экранов и пять объектов. Кодогенерация
  * стоила бы места в APK и времени сборки, не давая ничего взамен.
  */
-class AppContainer(context: Context) {
+class AppContainer(context: Context, apiUrl: String = BuildConfig.API_BASE_URL) {
     val settings: Settings by lazy { Settings(context) }
 
     private val http: OkHttpClient by lazy {
@@ -40,7 +40,7 @@ class AppContainer(context: Context) {
             .build()
     }
 
-    val api: ChargeApi by lazy { ChargeApi(http, BuildConfig.API_BASE_URL) }
+    val api: ChargeApi by lazy { ChargeApi(http, apiUrl) }
 
     val repository: StationRepository by lazy { StationRepository(api, StationCache(context)) }
 
@@ -54,8 +54,9 @@ class AppContainer(context: Context) {
 }
 
 class ChargeKgApp : Application() {
+    // internal — тесты подставляют контейнер со своим сервером.
     lateinit var container: AppContainer
-        private set
+        internal set
 
     override fun onCreate() {
         super.onCreate()

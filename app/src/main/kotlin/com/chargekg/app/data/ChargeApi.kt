@@ -1,12 +1,16 @@
 package com.chargekg.app.data
 
 import com.chargekg.app.domain.Filters
+import com.chargekg.app.domain.LatLng
+import com.chargekg.app.domain.Route
+import com.chargekg.app.domain.decodePolyline
 import com.chargekg.app.pb.ConnectorReport
 import com.chargekg.app.pb.ConnectorState
 import com.chargekg.app.pb.HelloRequest
 import com.chargekg.app.pb.HelloResponse
 import com.chargekg.app.pb.NetworkReport
 import com.chargekg.app.pb.ReportRequest
+import com.chargekg.app.pb.Route as RoutePb
 import com.google.protobuf.MessageLite
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -82,14 +86,35 @@ class ChargeApi(
         lng: Double,
         filters: Filters,
         limit: Int = 10,
+        bearing: Int? = null,
     ): NearestResult = withContext(Dispatchers.IO) {
         val url = url("nearest")
             .addQueryParameter("lat", lat.toString())
             .addQueryParameter("lng", lng.toString())
             .addQueryParameter("limit", limit.toString())
             .apply { filters.toQuery().forEach { (k, v) -> addQueryParameter(k, v) } }
+            .apply { if (bearing != null) addQueryParameter("bearing", bearing.toString()) }
             .build()
         client.newCall(Request.Builder().url(url).build()).execute().use { parseNearest(it.proto()) }
+    }
+
+    /**
+     * Дорога до станции вместе с линией для карты. [bearing] — курс машины на
+     * ходу: дорога начнётся по нему, а не разворотом на месте.
+     */
+    suspend fun route(from: LatLng, to: LatLng, bearing: Int? = null): Route = withContext(Dispatchers.IO) {
+        val url = url("route")
+            .addQueryParameter("from_lat", from.lat.toString())
+            .addQueryParameter("from_lng", from.lng.toString())
+            .addQueryParameter("to_lat", to.lat.toString())
+            .addQueryParameter("to_lng", to.lng.toString())
+            .apply { if (bearing != null) addQueryParameter("bearing", bearing.toString()) }
+            .build()
+        val answer = client.newCall(Request.Builder().url(url).build()).execute()
+            .use { RoutePb.parseFrom(it.proto()) }
+        // Дорога начинается и кончается у ближайшей улицы. Без самих точек
+        // машина на парковке считалась бы съехавшей с маршрута.
+        Route(listOf(from) + decodePolyline(answer.polyline) + to, answer.roadM, answer.roadS)
     }
 
     suspend fun meta(): Meta = withContext(Dispatchers.IO) {

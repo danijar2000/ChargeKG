@@ -88,6 +88,12 @@ private const val LIVE_ZOOM = 15.0
 /** Через сколько метров пути занятость спрашивается заново. */
 private const val LIVE_STEP_M = 300f
 
+/** Зум в поездке: видно ближайшие повороты. */
+private const val DRIVE_ZOOM = 18.0
+
+/** Столько карту в поездке не трогают — и она возвращается к машине. */
+private const val DRIVE_RETURN_MS = 15_000L
+
 /** Запрос доступа к месту уже показывали. */
 private const val KEY_GEO_ASKED = "geo_asked"
 
@@ -104,6 +110,9 @@ fun AppRoot(viewModel: MainViewModel) {
     val prefs by viewModel.prefs.collectAsStateWithLifecycle()
     val selectedId by viewModel.selected.collectAsStateWithLifecycle()
     val userLocation by viewModel.userLocation.collectAsStateWithLifecycle()
+
+    val drive by viewModel.drive.collectAsStateWithLifecycle()
+    val driving = drive != null
 
     val mapView = rememberMapView()
     // Открытая панель переживает смену языка (recreate) и смерть процесса:
@@ -145,6 +154,8 @@ fun AppRoot(viewModel: MainViewModel) {
                 val grouped = stationsState.stations.any {
                     it.id != id && distanceM(it, station) <= GROUP_DIAMETER_M
                 }
+                // aboveSheet считает, что север вверху; в поездке это не так.
+                mapView.mapOrientation = 0f
                 val zoom = maxOf(mapView.zoomLevelDouble, if (grouped) SPLIT_ZOOM else STATION_ZOOM)
                 mapView.controller.animateTo(aboveSheet(station.lat, station.lng, zoom, mapView.height), zoom, null)
             } else if (stationsState.origin == DataOrigin.NETWORK) {
@@ -155,6 +166,24 @@ fun AppRoot(viewModel: MainViewModel) {
             }
         } else if (panel == Panel.STATION) {
             panel = Panel.NONE
+            if (viewModel.drive.value != null) follow = true
+        }
+    }
+
+    // Поехали: карточка больше не нужна, карта встаёт на машину.
+    fun followDrive() {
+        val here = viewModel.userLocation.value ?: return
+        mapView.controller.animateTo(GeoPoint(here.latitude, here.longitude), DRIVE_ZOOM, null)
+        follow = true
+    }
+    LaunchedEffect(driving) {
+        if (!driving) return@LaunchedEffect
+        viewModel.select(null)
+        followDrive()
+    }
+    LaunchedEffect(Unit) {
+        viewModel.arrived.collect {
+            Toast.makeText(context, R.string.drive_arrived, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -212,7 +241,12 @@ fun AppRoot(viewModel: MainViewModel) {
     )
 
     val requestLocation: () -> Unit = {
-        if (hasLocationPermission(context)) locate(silent = false) else askPermission()
+        when {
+            // В поездке место и так свежее — ждать спутники незачем.
+            driving -> followDrive()
+            hasLocationPermission(context) -> locate(silent = false)
+            else -> askPermission()
+        }
     }
 
     // Запуск: если доступ к месту уже есть, карта сразу встаёт над человеком.
@@ -285,6 +319,15 @@ fun AppRoot(viewModel: MainViewModel) {
         }
     }
 
+    // В поездке руки заняты: карта, которую сдвинули, возвращается сама.
+    LaunchedEffect(driving, follow, panel) {
+        if (!driving || follow || panel != Panel.NONE) return@LaunchedEffect
+        camera.collectLatest {
+            delay(DRIVE_RETURN_MS)
+            followDrive()
+        }
+    }
+
     val insets = WindowInsets.safeDrawing.asPaddingValues()
 
     Box(Modifier.fillMaxSize()) {
@@ -296,7 +339,12 @@ fun AppRoot(viewModel: MainViewModel) {
             onCamera = { camera.value++ },
             me = userLocation,
             follow = follow,
-            onLeave = { follow = false },
+            driving = driving,
+            route = drive?.route,
+            onLeave = {
+                follow = false
+                viewModel.mapTouched()
+            },
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -340,22 +388,28 @@ fun AppRoot(viewModel: MainViewModel) {
             CircularProgressIndicator(Modifier.align(Alignment.Center))
         }
 
-        FloatingActionButton(
-            onClick = requestLocation,
-            containerColor = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.primary,
-            modifier = Modifier
+        Column(
+            Modifier
                 .align(Alignment.BottomEnd)
                 .padding(insets)
                 .padding(16.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Пока ждём спутники, кнопка крутится: иначе полминуты тишины
-            // выглядели бы как неработающая кнопка.
-            if (locating != null) {
-                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-            } else {
-                Icon(AppIcons.MyLocation, contentDescription = stringResource(R.string.btn_locate))
+            FloatingActionButton(
+                onClick = requestLocation,
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.primary,
+            ) {
+                // Пока ждём спутники, кнопка крутится: иначе полминуты тишины
+                // выглядели бы как неработающая кнопка.
+                if (locating != null) {
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(AppIcons.MyLocation, contentDescription = stringResource(R.string.btn_locate))
+                }
             }
+            drive?.let { DriveBar(it, onStop = viewModel::stopDrive) }
         }
     }
 
