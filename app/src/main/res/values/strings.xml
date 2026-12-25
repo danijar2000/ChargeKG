@@ -151,6 +151,7 @@
     <string name="drive_arrived">Вы на месте</string>
 
     <string name="percent">%1$d %%</string>
+    <string name="charge24_wait_title">Обновляем данные</string>
     <string name="car_title">Заряд машины</string>
     <string name="car_pill_empty">Заряд?</string>
     <string name="car_range_short">%1$d км</string>

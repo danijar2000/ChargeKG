@@ -226,6 +226,8 @@ class MainViewModel(
      * продолжают двигать, и отменять из-за этого начатое незачем.
      */
     fun refreshLive(networks: Set<Network>) {
+        container.charge24.paused =
+            _drive.value != null || (_userLocation.value?.speed ?: 0f) >= DRIVE_SPEED
         viewModelScope.launch { container.liveUpdater.refresh(networks) }
     }
 

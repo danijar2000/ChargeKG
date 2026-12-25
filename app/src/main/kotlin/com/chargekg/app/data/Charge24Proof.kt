@@ -1,6 +1,7 @@
 package com.chargekg.app.data
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -33,10 +34,18 @@ class Charge24Proof(
     context: Context,
     private val client: OkHttpClient,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val uptime: () -> Long = SystemClock::elapsedRealtime,
 ) : Charge24ProofSource {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("charge24", Context.MODE_PRIVATE)
     private val asking = Mutex()
+
+    /** Человек едет: окно ожидания закрыло бы карту и остановило место. */
+    @Volatile
+    var paused = false
+
+    /** Когда окно показывали в последний раз. */
+    private var checkedAt: Long? = null
 
     @Volatile
     private var token: String? = null
@@ -47,6 +56,12 @@ class Charge24Proof(
     override suspend fun get(): String = asking.withLock {
         fresh()?.let { return@withLock it }
 
+        if (paused) throw IOException("charge24: в поездке проверку не показываем")
+        // Не вышло или отменили — не показываем окно снова каждую минуту.
+        if (checkedAt?.let { uptime() - it < RETRY_MS } == true) {
+            throw IOException("charge24: проверка была недавно")
+        }
+        checkedAt = uptime()
         val turnstile = Charge24Challenge.solve(appContext)
             ?: throw IOException("charge24: проверка Cloudflare не выдала токен")
         val proof = exchange(turnstile)
@@ -125,6 +140,7 @@ class Charge24Proof(
 
     private companion object {
         const val TAG = "Charge24Proof"
+        const val RETRY_MS = 10 * 60_000L
         const val PROOF_URL = "https://charge24.app/api/open/station_proof"
         const val USER_AGENT = "Charge24/4.3.3 (android)"
         const val KEY_PROOF = "proof"

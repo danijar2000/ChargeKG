@@ -9,7 +9,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Одна попытка пройти проверку Cloudflare для Charge24. Открывает
- * невидимое окно с WebView и ждёт токен из его JS-моста.
+ * окно ожидания с WebView и ждёт токен из его JS-моста.
  */
 internal object Charge24Challenge {
     @Volatile

@@ -48,9 +48,11 @@ class AppContainer(context: Context, apiUrl: String = BuildConfig.API_BASE_URL) 
 
     val presence: Presence by lazy { Presence(context, api) }
 
+    val charge24: Charge24Proof by lazy { Charge24Proof(context, http) }
+
     val liveUpdater: LiveUpdater by lazy {
         LiveUpdater(
-            LiveSources(http, charge24Proof = Charge24Proof(context, http)),
+            LiveSources(http, charge24Proof = charge24),
             repository,
             api,
             presence,

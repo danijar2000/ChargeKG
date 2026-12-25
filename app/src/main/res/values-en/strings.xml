@@ -148,6 +148,7 @@
     <string name="drive_arrived">You have arrived</string>
 
     <string name="percent">%1$d%%</string>
+    <string name="charge24_wait_title">Updating data</string>
     <string name="car_title">Car charge</string>
     <string name="car_pill_empty">Charge?</string>
     <string name="car_range_short">%1$d km</string>

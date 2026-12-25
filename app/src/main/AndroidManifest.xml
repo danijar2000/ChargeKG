@@ -38,12 +38,13 @@
         android:supportsRtl="false"
         android:theme="@style/Theme.ChargeKG">
 
-        <!-- Невидимая проверка Cloudflare для запросов к Charge24. -->
+        <!-- Окно ожидания на время проверки Cloudflare для запросов к Charge24. -->
         <activity
             android:name=".data.Charge24ChallengeActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:noHistory="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|density"
             android:theme="@style/Theme.ChargeKG.Transparent" />
 
         <activity

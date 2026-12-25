@@ -149,6 +149,7 @@
     <string name="drive_arrived">Жеттиңиз</string>
 
     <string name="percent">%1$d %%</string>
+    <string name="charge24_wait_title">Маалымат жаңыланууда</string>
     <string name="car_title">Унаанын заряды</string>
     <string name="car_pill_empty">Заряд?</string>
     <string name="car_range_short">%1$d км</string>

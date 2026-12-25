@@ -9,9 +9,9 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 
-    <!-- Окно проверки Charge24: прозрачное, чтобы обычная автоматическая
-         проверка Turnstile не перекрывала экран. -->
-    <style name="Theme.ChargeKG.Transparent" parent="@android:style/Theme.Translucent.NoTitleBar">
+    <!-- Окно проверки Charge24: затемнение и карточку оно рисует само. -->
+    <style name="Theme.ChargeKG.Transparent" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:backgroundDimEnabled">false</item>
         <item name="android:windowNoTitle">true</item>
