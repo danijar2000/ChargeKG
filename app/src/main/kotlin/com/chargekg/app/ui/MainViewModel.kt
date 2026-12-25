@@ -101,8 +101,6 @@ private const val STATUS_MS = 180_000L
 private const val CAR_DRIVE_MS = 10_000L
 private const val CAR_IDLE_MS = 30_000L
 
-private const val STEP_MAX_M = 2_000.0
-
 /** Станцию, выбранную раньше, целью поездки уже не считаем. */
 private const val TARGET_MS = 30 * 60_000L
 
@@ -178,7 +176,8 @@ class MainViewModel(
         _drive.value = drive.copy(station = now)
         val here = _userLocation.value ?: return
         val taken = now.free == 0 && target.free != 0
-        if (drive.auto && (taken || !prefs.value.filters.matches(now))) {
+        // Занятость устарела — ещё не значит, что порты заняли: подождём новую.
+        if (drive.auto && now.free != null && (taken || !prefs.value.filters.matches(now))) {
             routeJob?.cancel()
             findStation(here)
         }
@@ -199,7 +198,8 @@ class MainViewModel(
     suspend fun watchCar() {
         try {
             while (true) {
-                if (container.car.linked) container.car.poll()
+                container.car.expire()
+                if (car.value.linked) container.car.poll()
                 delay(if (_drive.value != null) CAR_DRIVE_MS else CAR_IDLE_MS)
             }
         } finally {
@@ -211,7 +211,7 @@ class MainViewModel(
 
     fun forgetCar() = viewModelScope.launch { container.car.forget() }
 
-    fun setCharge(percent: Double, capacityKwh: Double, per100: Double) =
+    fun setCharge(percent: Double?, capacityKwh: Double, per100: Double) =
         container.car.setManual(percent, capacityKwh, per100)
 
     /** Сообщить серверу о запуске; место — если человек дал к нему доступ. */
@@ -230,6 +230,9 @@ class MainViewModel(
     }
 
     fun refresh() = viewModelScope.launch { container.repository.refresh() }
+
+    /** Вернулись на экран: устаревшую занятость убрать и спросить новую. */
+    fun resume() = viewModelScope.launch { container.repository.resume() }
 
     fun select(id: String?) {
         saved[KEY_SELECTED] = id
@@ -281,7 +284,6 @@ class MainViewModel(
                 return
             }
             arrivedBy = null
-            container.car.charged()
         }
         when {
             drive == null -> if (driving) {
@@ -377,6 +379,7 @@ class MainViewModel(
         saved[KEY_TARGET] = null
         trip.restart()
         arrivedBy = drive
+        container.car.arrived()
         _arrived.tryEmit(Unit)
     }
 
@@ -432,11 +435,9 @@ class MainViewModel(
                 course = last?.bearingTo(location) ?: 0f,
             )
         }
-        if (last != null && location.speed >= DRIVE_SPEED) {
-            // Больше между соседними точками не проехать: это спутники нашлись.
-            val step = last.distanceTo(location).toDouble()
-            if (step < STEP_MAX_M) container.car.travelled(step)
-        }
+        container.car.moved(
+            location.toLatLng(), location.elapsedRealtimeNanos / 1_000_000, location.speed, location.accuracy,
+        )
         onMove(location)
     }
 

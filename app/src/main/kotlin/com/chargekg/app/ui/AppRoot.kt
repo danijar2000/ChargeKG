@@ -314,6 +314,10 @@ fun AppRoot(viewModel: MainViewModel) {
         }
     }
 
+    LaunchedEffect(Unit) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.resume() }
+    }
+
     LaunchedEffect(stationsReady) {
         if (!stationsReady) return@LaunchedEffect
         // Вернулись в приложение — подписка начинается заново и спрашивает
@@ -579,8 +583,6 @@ private fun Banner(state: com.chargekg.app.data.StationsState) {
             stringResource(R.string.banner_error_cached, error.text)
 
         error is LoadError.Message -> stringResource(R.string.banner_error, error.text)
-
-        state.origin == DataOrigin.CACHE -> stringResource(R.string.banner_offline)
 
         else -> null
     } ?: return

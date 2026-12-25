@@ -9,8 +9,10 @@ import com.chargekg.app.domain.SANE_PER_100
 import java.io.IOException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.KeyStoreException
 import java.security.PrivateKey
 import java.security.Signature
+import java.security.UnrecoverableKeyException
 import java.security.interfaces.RSAPublicKey
 
 /** Что машина рассказала о себе; null — этого она не отдаёт. */
@@ -53,15 +55,18 @@ class BydCar(private val shell: AdbShell) {
             "service call autoservice $type i32 $block i32 $address"
         }
 
-        private val REPLY = Regex("""Parcel\(\s*([0-9a-fA-F]{8})(?:\s+([0-9a-fA-F]{8}))?""")
+        /** Длинный ответ печатается дампом, и перед словами стоит адрес строки. */
+        private val REPLY =
+            Regex("""Parcel\(\s*(?:0x[0-9a-fA-F]+:\s*)?([0-9a-fA-F]{8})(?:\s+([0-9a-fA-F]{8}))?""")
 
         internal fun parse(text: String): CarReading? {
             if ("does not exist" in text) throw IOException("в машине нет autoservice")
-            val words = REPLY.findAll(text).map { m ->
-                val value = m.groupValues[2]
+            // По одному ответу на команду: отказ в пробеге не должен прятать заряд.
+            val words = text.split("Result:").drop(1).map { reply ->
+                val (error, value) = REPLY.find(reply)?.destructured ?: return@map null
                 // Первое слово — признак ошибки, само значение идёт вторым.
-                if (value.isEmpty() || m.groupValues[1].any { it != '0' }) null else value.toLong(16).toInt()
-            }.toList()
+                if (value.isEmpty() || error.any { it != '0' }) null else value.toLong(16).toInt()
+            }
             if (words.size != FIELDS.size) return null
             // Служебные коды вроде 65535, прочитанные как дробь, — почти ноль.
             fun float(i: Int) = words[i]?.let(Float::fromBits)?.toDouble()?.takeIf { it.isFinite() && it >= 0.1 }
@@ -91,30 +96,51 @@ class BydCar(private val shell: AdbShell) {
 class KeystoreAdbKey : AdbKey {
     private val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    init {
-        if (!store.containsAlias(ALIAS)) {
-            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore").apply {
-                initialize(
-                    KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
-                        .setKeySize(2048)
-                        .setDigests(KeyProperties.DIGEST_NONE)
-                        .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
-                        .build()
-                )
-                generateKeyPair()
-            }
+    // Запись в хранилище бывает повреждена: тогда заводим ключ заново.
+    private val pair = load() ?: run {
+        if (store.containsAlias(ALIAS)) store.deleteEntry(ALIAS)
+        generate()
+        load() ?: throw KeyStoreException("ключ не сохранился")
+    }
+
+    override val public: RSAPublicKey get() = pair.first
+
+    private fun load(): Pair<RSAPublicKey, PrivateKey>? {
+        val public = store.getCertificate(ALIAS)?.publicKey as? RSAPublicKey ?: return null
+        val private = try {
+            store.getKey(ALIAS, null) as? PrivateKey
+        } catch (_: UnrecoverableKeyException) {
+            null
+        }
+        return private?.let { public to it }
+    }
+
+    private fun generate() {
+        KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore").apply {
+            initialize(
+                KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
+                    .setKeySize(2048)
+                    .setDigests(KeyProperties.DIGEST_NONE)
+                    .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
+                    .build()
+            )
+            generateKeyPair()
         }
     }
 
-    override val public = store.getCertificate(ALIAS).publicKey as RSAPublicKey
-
     override fun sign(data: ByteArray): ByteArray = Signature.getInstance("NONEwithRSA").run {
-        initSign(store.getKey(ALIAS, null) as PrivateKey)
+        initSign(pair.second)
         update(data)
         sign()
     }
 
-    private companion object {
-        const val ALIAS = "car"
+    companion object {
+        private const val ALIAS = "car"
+
+        /** Машина продолжит доверять ключу, но самого ключа больше нет. */
+        fun delete() = KeyStore.getInstance("AndroidKeyStore").run {
+            load(null)
+            deleteEntry(ALIAS)
+        }
     }
 }

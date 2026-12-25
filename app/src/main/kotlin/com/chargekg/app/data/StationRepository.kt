@@ -40,7 +40,7 @@ data class StationsState(
  *
  * Порядок работы — сначала кэш, потом сеть: карта рисуется мгновенно, даже
  * если связи нет вовсе. Периодического опроса нет: приложение открывают на
- * минуту-две, и таймер только жёг бы трафик.
+ * минуту-две, и таймер только жёг бы трафик. Вернулись позже — [resume].
  *
  * Обновление идёт за `/v2/status` — там одни счётчики, и он в восемь с лишним
  * раз легче полного списка. Полный `/v2/stations` нужен, только когда состав
@@ -62,6 +62,9 @@ class StationRepository(
      */
     private val refreshing = Mutex()
 
+    /** Когда сервер в последний раз подтвердил занятость. */
+    private var freshAt = 0L
+
     /** Показать сохранённое. Вызывается один раз при старте, до сети. */
     suspend fun loadFromCache() {
         if (_state.value.stations.isNotEmpty()) return
@@ -80,6 +83,26 @@ class StationRepository(
             stations = parsed.stations.map { it.withUnknownBusy() },
             origin = DataOrigin.CACHE,
         )
+    }
+
+    /**
+     * Приложение снова на экране. Занятость, которой больше [STATUS_TTL_MS],
+     * уже прошлое: сначала убираем её, потом спрашиваем новую — без связи
+     * метки останутся серыми, а не вчерашними.
+     */
+    suspend fun resume() {
+        if (expire() || _state.value.error != null) refresh()
+    }
+
+    @Synchronized
+    private fun expire(): Boolean {
+        if (_state.value.origin != DataOrigin.NETWORK || clock() - freshAt < STATUS_TTL_MS) return false
+        // Прямые ответы сетей моложе трёх минут остаются. Источник становится
+        // кэшем: при 304 занятость перечитается из файла, а не с экрана.
+        _state.update { st ->
+            st.copy(stations = withLive(st.stations.map { it.withUnknownBusy() }), origin = DataOrigin.CACHE)
+        }
+        return true
     }
 
     /**
@@ -105,6 +128,7 @@ class StationRepository(
             // Битый ответ для человека
             // ничем не отличается от отсутствия связи — показанное остаётся.
             _state.update { it.copy(loading = false, error = toLoadError(e)) }
+            expire()
         } finally {
             refreshing.unlock()
         }
@@ -244,6 +268,7 @@ class StationRepository(
 
     @Synchronized
     private fun publish(stations: List<Station>) {
+        freshAt = clock()
         _state.value = StationsState(withLive(stations), DataOrigin.NETWORK, loading = false)
     }
 
@@ -283,5 +308,8 @@ class StationRepository(
 
     private companion object {
         const val LIVE_TTL_MS = 3 * 60_000L
+
+        /** Сервер сам обходит сети раз в пять минут. */
+        const val STATUS_TTL_MS = 5 * 60_000L
     }
 }

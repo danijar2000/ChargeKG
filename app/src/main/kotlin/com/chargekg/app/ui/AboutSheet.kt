@@ -44,7 +44,7 @@ fun AboutSheet(onDismiss: () -> Unit) {
             Section(R.string.about_source_h, R.string.about_source1, R.string.about_source2)
             Section(R.string.about_pin_h, R.string.about_pin1, R.string.about_pin2)
             Section(R.string.about_price_h, R.string.about_price)
-            Section(R.string.about_sends_h, R.string.about_sends)
+            Section(R.string.about_sends_h, R.string.about_sends, R.string.about_sends2)
 
             Spacer(Modifier.height(20.dp))
             Text(

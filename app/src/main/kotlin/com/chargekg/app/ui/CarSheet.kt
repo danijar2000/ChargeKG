@@ -1,5 +1,9 @@
 package com.chargekg.app.ui
 
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,9 +30,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.chargekg.app.R
@@ -45,7 +51,7 @@ import kotlin.math.roundToInt
 @Composable
 fun CarSheet(
     car: CarState,
-    onManual: (percent: Double, capacity: Double, per100: Double) -> Unit,
+    onManual: (percent: Double?, capacity: Double, per100: Double) -> Unit,
     onConnect: () -> Unit,
     onForget: () -> Unit,
     onDismiss: () -> Unit,
@@ -57,9 +63,11 @@ fun CarSheet(
     var touched by rememberSaveable { mutableStateOf(car.percent != null) }
 
     fun save() {
-        touched = true
-        onManual(percent.toDouble(), capacity.toDouble(), per100.toDouble())
+        onManual(if (touched) percent.toDouble() else null, capacity.toDouble(), per100.toDouble())
     }
+
+    // Ёмкость и расход пока наша догадка — так и пишем.
+    val about = if (car.guessed) "≈ " else ""
 
     val shown = when {
         car.live -> car.battery
@@ -104,25 +112,29 @@ fun CarSheet(
             if (car.live) {
                 Text(stringResource(R.string.car_live), style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(12.dp))
-                Fact(R.string.car_capacity, stringResource(R.string.car_kwh, car.capacityKwh.roundToInt()))
-                Fact(R.string.car_per_100, stringResource(R.string.car_kwh, car.per100.roundToInt()))
+                Fact(R.string.car_capacity, about + stringResource(R.string.car_kwh, car.capacityKwh.roundToInt()))
+                Fact(R.string.car_per_100, about + stringResource(R.string.car_kwh, car.per100.roundToInt()))
             } else {
                 if (car.inCar) {
                     Connect(car.link, onConnect)
                     Spacer(Modifier.height(16.dp))
                 }
                 Knob(
-                    R.string.car_charge, stringResource(R.string.percent, percent.roundToInt()),
+                    R.string.car_charge, if (touched) stringResource(R.string.percent, percent.roundToInt()) else "—",
                     percent, 1f..100f, { percent = it; touched = true }, ::save,
                 )
                 Knob(
-                    R.string.car_capacity, stringResource(R.string.car_kwh, capacity.roundToInt()),
+                    R.string.car_capacity, about + stringResource(R.string.car_kwh, capacity.roundToInt()),
                     capacity, 15f..150f, { capacity = it }, ::save,
                 )
                 Knob(
-                    R.string.car_per_100, stringResource(R.string.car_kwh, per100.roundToInt()),
+                    R.string.car_per_100, about + stringResource(R.string.car_kwh, per100.roundToInt()),
                     per100, 10f..35f, { per100 = it }, ::save,
                 )
+                if (car.guessed) {
+                    Text(stringResource(R.string.car_guess_hint), style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(8.dp))
+                }
                 Text(
                     stringResource(R.string.car_manual_hint),
                     style = MaterialTheme.typography.bodySmall,
@@ -145,8 +157,11 @@ fun CarSheet(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            // Связь пропала, а подключение осталось — отключить всё равно можно.
+            if (car.percent != null || car.linked) {
                 TextButton(onClick = onForget, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                    Text(stringResource(if (car.live) R.string.car_disconnect else R.string.car_forget))
+                    Text(stringResource(if (car.live || car.linked) R.string.car_disconnect else R.string.car_forget))
                 }
             }
         }
@@ -155,6 +170,7 @@ fun CarSheet(
 
 @Composable
 private fun Connect(link: CarLink, onConnect: () -> Unit) {
+    val context = LocalContext.current
     Surface(
         color = MaterialTheme.colorScheme.secondaryContainer,
         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -171,17 +187,31 @@ private fun Connect(link: CarLink, onConnect: () -> Unit) {
                         CarLink.DENIED -> R.string.car_link_denied
                         CarLink.NO_DATA -> R.string.car_link_no_data
                         CarLink.ASKING -> R.string.car_link_asking
+                        CarLink.WAKING -> R.string.car_link_waking
                         CarLink.NONE, CarLink.LIVE -> R.string.car_connect_hint
                     }
                 ),
                 style = MaterialTheme.typography.bodyMedium,
             )
             Spacer(Modifier.height(12.dp))
-            Button(onClick = onConnect, enabled = link != CarLink.ASKING, modifier = Modifier.fillMaxWidth()) {
+            val busy = link == CarLink.ASKING || link == CarLink.WAKING
+            Button(onClick = onConnect, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.car_connect))
+            }
+            if (link == CarLink.NONE || link == CarLink.OFF) {
+                TextButton(onClick = { openDeveloperSettings(context) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.car_open_settings))
+                }
             }
         }
     }
+}
+
+private fun openDeveloperSettings(context: Context) {
+    val opened = runCatching {
+        context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+    }.isSuccess
+    if (!opened) Toast.makeText(context, R.string.car_settings_failed, Toast.LENGTH_LONG).show()
 }
 
 @Composable
@@ -208,6 +238,10 @@ private fun Knob(
         onValueChange = { onChange(it.roundToInt().toFloat()) },
         onValueChangeFinished = onDone,
         valueRange = range,
-        modifier = Modifier.semantics { contentDescription = label },
+        modifier = Modifier.semantics {
+            contentDescription = label
+            // Иначе TalkBack прочёл бы долю шкалы: «33 процента» вместо 60 кВт·ч.
+            stateDescription = value
+        },
     )
 }

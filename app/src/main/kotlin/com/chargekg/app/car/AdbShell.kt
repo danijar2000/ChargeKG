@@ -53,7 +53,8 @@ class AdbShell(
     fun run(command: String, ask: Boolean): String = try {
         if (socket == null) connect(ask)
         shell(command)
-    } catch (e: IOException) {
+    } catch (e: Exception) {
+        // Не только обрыв: сбой подписи тоже оставляет соединение на полпути.
         close()
         throw e
     }

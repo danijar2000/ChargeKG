@@ -30,6 +30,7 @@ class StationRepositoryTest {
     private lateinit var cache: StationCache
     private lateinit var repo: StationRepository
     private lateinit var cacheFile: java.io.File
+    private var now = 1_000_000L
 
     @Before
     fun setUp() {
@@ -39,7 +40,7 @@ class StationRepositoryTest {
         cache = StationCache(context)
         cacheFile = java.io.File(context.filesDir, "stations.pb")
         cache.clear()
-        repo = StationRepository(ChargeApi(OkHttpClient(), server.url("/")), cache)
+        repo = StationRepository(ChargeApi(OkHttpClient(), server.url("/")), cache) { now }
     }
 
     @After
@@ -105,6 +106,36 @@ class StationRepositoryTest {
         assertEquals(1, repo.state.value.stations.size)
         assertNotNull(repo.state.value.error)
         assertEquals(DataOrigin.CACHE, repo.state.value.origin)
+    }
+
+    @Test
+    fun `вернулись не сразу — старая занятость убирается и спрашивается заново`() = runTest {
+        server.enqueue(proto(BODY, "\"v1\""))
+        repo.refresh()
+        now += 60_000
+        repo.resume()
+        assertEquals(1, server.requestCount)
+        assertEquals(2, repo.state.value.stations.single().free)
+
+        now += 3_600_000
+        // Состав тот же, занятость подтверждена: число возвращается из файла.
+        server.enqueue(MockResponse().setResponseCode(304))
+        server.enqueue(MockResponse().setResponseCode(304))
+        repo.resume()
+        assertEquals(3, server.requestCount)
+        assertEquals(2, repo.state.value.stations.single().free)
+        assertEquals(DataOrigin.NETWORK, repo.state.value.origin)
+    }
+
+    @Test
+    fun `вернулись без связи — занятость неизвестна, а не прежняя`() = runTest {
+        server.enqueue(proto(BODY, "\"v1\""))
+        repo.refresh()
+        server.shutdown()
+        now += 3_600_000
+        repo.resume()
+        assertNull(repo.state.value.stations.single().free)
+        assertEquals(LoadError.Offline, repo.state.value.error)
     }
 
     @Test

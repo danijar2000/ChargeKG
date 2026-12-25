@@ -13,6 +13,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import com.chargekg.app.domain.LatLng
 import java.math.BigInteger
 import java.util.Base64
 
@@ -22,6 +23,7 @@ class CarTest {
     private val key = PlainKey()
     private var fake: FakeCar? = null
     private var now = 1_000_000_000L
+    private var keysDeleted = 0
 
     @Before
     fun clean() {
@@ -40,7 +42,7 @@ class CarTest {
         }
 
     private fun store(port: Int, inCar: Boolean = true) =
-        CarStore(context, inCar, { now }) { BydCar(AdbShell(key, port, replyMs = 2_000, askMs = 2_000)) }
+        CarStore(context, inCar, { now }, { now }, wakeMs = 1, deleteKey = { keysDeleted++ }) { BydCar(AdbShell(key, port, replyMs = 2_000, askMs = 2_000)) }
 
     @Test
     fun `машина спрашивает доступ один раз и отдаёт заряд и расход`() = runBlocking {
@@ -52,7 +54,8 @@ class CarTest {
         assertEquals(64.0, state.percent!!, 0.001)
         assertEquals(60.0, state.capacityKwh, 0.01)
         assertEquals(18.0, state.per100, 0.01)
-        assertTrue(store.linked)
+        assertTrue(store.state.value.linked)
+        assertFalse(state.guessed)
 
         store.pause()
         store.poll()
@@ -82,7 +85,7 @@ class CarTest {
         val store = store(car(trusted = false, allow = false).port)
         store.connect()
         assertEquals(CarLink.DENIED, store.state.value.link)
-        assertFalse(store.linked)
+        assertFalse(store.state.value.linked)
 
         val free = java.net.ServerSocket(0).use { it.localPort }
         val off = store(free)
@@ -124,26 +127,156 @@ class CarTest {
     }
 
     @Test
+    fun `отказ по пробегу не прячет заряд`() {
+        val good = FakeCar.line(64f.toRawBits())
+        for (bad in listOf("Result: Parcel(Error: 0xfffffffffffffffe \"No such file\")\n", "Result: \n")) {
+            assertEquals(64.0, BydCar.parse(good + good + good + bad)!!.percent, 0.001)
+        }
+        val dump = "Result: Parcel(\n  0x00000000: 00000000 42800000 '......B')\n"
+        assertEquals(64.0, BydCar.parse(dump + good + good + good)!!.percent, 0.001)
+    }
+
+    @Test
+    fun `только что включённую машину переспрашивают`() = runBlocking {
+        val car = car(trusted = true)
+        val good = car.reply
+        car.reply = FakeCar.line(0).repeat(4)
+        val store = store(car.port)
+        store.connect()
+        assertEquals(CarLink.NO_DATA, store.state.value.link)
+        assertEquals(6, car.commands.size)
+
+        car.reply = good
+        store.connect()
+        assertEquals(CarLink.LIVE, store.state.value.link)
+    }
+
+    @Test
+    fun `сбой подписи не оставляет соединение без доступа`() = runBlocking {
+        val car = car(trusted = true)
+        var broken = true
+        val flaky = object : AdbKey by key {
+            override fun sign(data: ByteArray): ByteArray {
+                if (broken) throw java.security.ProviderException("сбой")
+                return key.sign(data)
+            }
+        }
+        val store = CarStore(context, true, { now }, { now }) { BydCar(AdbShell(flaky, car.port, 2_000, 2_000)) }
+        store.poll()
+        assertEquals(CarLink.NO_DATA, store.state.value.link)
+        broken = false
+        store.poll()
+        assertEquals(CarLink.LIVE, store.state.value.link)
+    }
+
+    @Test
+    fun `отключили машину — ключ удалён, а кнопка была и без связи`() = runBlocking {
+        val car = car(trusted = true)
+        val store = store(car.port)
+        store.connect()
+        car.reply = ""
+        now += 200_000
+        store.poll()
+        assertNull(store.state.value.percent)
+        assertTrue(store.state.value.linked)
+        store.forget()
+        assertFalse(store.state.value.linked)
+        assertEquals(1, keysDeleted)
+        assertFalse(store(car.port).state.value.linked)
+    }
+
+    @Test
+    fun `после ответа машины старое ручное число не всплывает`() = runBlocking {
+        val store = store(car(trusted = true).port)
+        store.setManual(20.0, 60.0, 18.0)
+        store.poll()
+        assertEquals(64.0, store.state.value.percent!!, 0.001)
+        assertNull(store(1).state.value.percent)
+    }
+
+    /** Точка в [km] километрах к северу от начала пути. */
+    private fun CarStore.at(km: Double, speed: Float = 20f) =
+        moved(LatLng(42.0 + km / 111.195, 74.6), now, speed, 5f)
+
+    @Test
     fun `указанный вручную заряд убывает в пути и забывается за ночь`() {
         val store = store(1, inCar = false)
+        store.at(0.0)
         store.setManual(80.0, 60.0, 18.0)
-        store.travelled(100_000.0)
-        assertEquals(50.0, store.state.value.percent!!, 0.001)
+        for (i in 1..100) {
+            now += 30_000
+            store.at(i.toDouble())
+        }
+        assertEquals(50.0, store.state.value.percent!!, 0.1)
 
         now += 3 * 3_600_000L
-        assertEquals(50.0, store(1, inCar = false).state.value.percent!!, 0.001)
+        store.expire()
+        assertEquals(50.0, store(1, inCar = false).state.value.percent!!, 0.6)
         now += 12 * 3_600_000L
+        // И без перезапуска тоже.
+        store.expire()
+        assertNull(store.state.value.percent)
         val morning = store(1, inCar = false).state.value
         assertNull(morning.percent)
         assertEquals(60.0, morning.capacityKwh, 0.001)
     }
 
     @Test
-    fun `после зарядки прежнее число не показывается`() {
+    fun `путь с закрытым приложением тоже вычитается`() {
         val store = store(1, inCar = false)
-        store.setManual(20.0, 60.0, 18.0)
-        store.charged()
+        store.at(0.0)
+        store.setManual(80.0, 60.0, 18.0)
+        now += 3_600_000
+        // 50 км по прямой — это около 65 по дороге.
+        store.at(50.0, speed = 0f)
+        assertEquals(60.5, store.state.value.percent!!, 0.1)
+
+        now += 3_600_000
+        val restarted = store(1, inCar = false)
+        restarted.at(100.0, speed = 0f)
+        assertEquals(41.0, restarted.state.value.percent!!, 0.1)
+        // Старая точка, которую телефон отдаёт первой, не в счёт.
+        val again = store(1, inCar = false)
+        again.moved(LatLng(42.0, 74.6), now - 600_000, 0f, 5f)
+        assertEquals(41.0, again.state.value.percent!!, 0.1)
+    }
+
+    @Test
+    fun `ёмкость без заряда не выдумывает заряд`() {
+        val store = store(1, inCar = false)
+        assertTrue(store.state.value.guessed)
+        store.setManual(null, 75.0, 18.0)
         assertNull(store.state.value.percent)
+        val again = store(1, inCar = false).state.value
+        assertNull(again.percent)
+        assertEquals(75.0, again.capacityKwh, 0.001)
+        assertFalse(again.guessed)
+    }
+
+    @Test
+    fun `после зарядки прежнее число не показывается и после перезапуска`() {
+        val store = store(1, inCar = false)
+        store.at(0.0)
+        store.setManual(20.0, 60.0, 18.0)
+        store.arrived()
+        now += 40 * 60_000
+        val restarted = store(1, inCar = false)
+        restarted.at(0.02, speed = 0f)
+        assertNull(restarted.state.value.percent)
+        assertNull(store(1, inCar = false).state.value.percent)
+    }
+
+    @Test
+    fun `проехали станцию мимо — заряд остаётся`() {
+        val store = store(1, inCar = false)
+        store.at(0.0)
+        store.setManual(20.0, 60.0, 18.0)
+        store.arrived()
+        now += 20_000
+        store.at(0.3)
+        now += 50_000
+        store.at(1.0)
+        assertEquals(19.7, store.state.value.percent!!, 0.05)
     }
 
     @Test
