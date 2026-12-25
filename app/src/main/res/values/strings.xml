@@ -148,4 +148,32 @@
     <string name="drive_no_free">Едете сюда, но свободных портов сейчас нет</string>
     <string name="drive_stop">Завершить поездку</string>
     <string name="drive_arrived">Вы на месте</string>
+
+    <string name="percent">%1$d %%</string>
+    <string name="car_title">Заряд машины</string>
+    <string name="car_pill_empty">Заряд?</string>
+    <string name="car_range_short">%1$d км</string>
+    <string name="car_range">Хватит примерно на %1$d км</string>
+    <string name="car_ask">Сколько сейчас заряда?</string>
+    <string name="car_live">Данные от машины, обновляются сами</string>
+    <string name="car_charge">Заряд</string>
+    <string name="car_capacity">Ёмкость батареи</string>
+    <string name="car_per_100">Расход на 100 км</string>
+    <string name="car_kwh">%1$d кВт·ч</string>
+    <string name="car_manual_hint">Укажите заряд один раз: в дороге с открытым приложением он убывает сам. Через 12 часов и после стоянки у зарядки приложение спросит снова. На сервер эти данные не уходят.</string>
+    <string name="car_map_hint">На карте подписано, сколько заряда останется у далёких станций. Бледные — те, до которых не доехать.</string>
+    <string name="car_forget">Не показывать заряд</string>
+    <string name="car_disconnect">Отключить машину</string>
+    <string name="car_connect">Подключить машину</string>
+    <string name="car_connect_title">Вы в машине</string>
+    <string name="car_connect_hint">Приложение само узнает заряд и расход. Нужна включённая отладка (ADB) в настройках разработчика. Машина спросит разрешение: отметьте «Всегда разрешать» и подтвердите. Доступ широкий, но приложение только читает заряд, расход и пробег.</string>
+    <string name="car_link_asking">Подтвердите доступ в окне машины…</string>
+    <string name="car_link_off">Отладка в машине выключена. Включите её в настройках разработчика (ADB, порт 5555) и нажмите ещё раз.</string>
+    <string name="car_link_denied">Машина не дала доступ. Нажмите ещё раз и подтвердите в появившемся окне.</string>
+    <string name="car_link_no_data">Машина не отдала заряд: возможно, эта модель пока не поддерживается. Укажите его ниже.</string>
+    <string name="reach_ok">На месте останется ≈%1$d %%</string>
+    <string name="reach_low">Впритык: останется ≈%1$d %%</string>
+    <string name="reach_risk">Может не хватить заряда</string>
+    <string name="reach_no">Не доехать: не хватит на %1$d км</string>
+    <string name="reach_label">≈%1$d %%</string>
 </resources>

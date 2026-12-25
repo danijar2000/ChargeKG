@@ -1,6 +1,9 @@
 package com.chargekg.app.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -18,12 +21,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chargekg.app.R
 import com.chargekg.app.data.Station
+import com.chargekg.app.domain.Battery
+import com.chargekg.app.domain.ROAD_FACTOR
+import com.chargekg.app.domain.arrival
 import com.chargekg.app.util.formatDistance
 import com.chargekg.app.util.formatDuration
 
 /** Полоса поездки: сколько осталось, крупно — читают её за рулём. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun DriveBar(drive: Drive, onStop: () -> Unit) {
+fun DriveBar(drive: Drive, battery: Battery?, onStop: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val title = when {
         drive.station == null -> stringResource(R.string.drive_title)
@@ -34,7 +41,7 @@ fun DriveBar(drive: Drive, onStop: () -> Unit) {
     Surface(
         shape = MaterialTheme.shapes.large,
         shadowElevation = 6.dp,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(
@@ -54,7 +61,13 @@ fun DriveBar(drive: Drive, onStop: () -> Unit) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                drive.station?.let { Availability(it) }
+                if (drive.station != null) {
+                    val roadM = if (drive.route != null) drive.leftM.toDouble() else drive.leftM * ROAD_FACTOR
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Availability(drive.station)
+                        battery?.let { ArrivalLine(it.arrival(roadM)) }
+                    }
+                }
             }
             IconButton(onClick = onStop) {
                 Icon(AppIcons.Close, contentDescription = stringResource(R.string.drive_stop))

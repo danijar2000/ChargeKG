@@ -29,6 +29,10 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalConfiguration
+import com.chargekg.app.domain.LatLng
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,8 +72,8 @@ import kotlinx.coroutines.launch
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.util.TileSystem
 
-/** Какая панель открыта поверх карты. Роутер не нужен: экранов шесть. */
-private enum class Panel { NONE, STATION, NEAREST, FILTERS, SETTINGS, ABOUT }
+/** Какая панель открыта поверх карты. Роутер не нужен: экранов семь. */
+private enum class Panel { NONE, STATION, NEAREST, FILTERS, SETTINGS, ABOUT, CAR }
 
 /** Зум «вокруг меня»: видно свой район и ближайшие зарядки, а не весь город. */
 private const val ME_ZOOM = 15.0
@@ -94,6 +98,12 @@ private const val DRIVE_ZOOM = 18.0
 /** Столько карту в поездке не трогают — и она возвращается к машине. */
 private const val DRIVE_RETURN_MS = 15_000L
 
+/** С этой ширины экран считается широким. */
+private const val WIDE_DP = 600
+
+/** Клетка в полкилометра: место округляется до неё для подписей заряда. */
+private const val REACH_GRID = 200.0
+
 /** Запрос доступа к месту уже показывали. */
 private const val KEY_GEO_ASKED = "geo_asked"
 
@@ -113,6 +123,7 @@ fun AppRoot(viewModel: MainViewModel) {
 
     val drive by viewModel.drive.collectAsStateWithLifecycle()
     val driving = drive != null
+    val car by viewModel.car.collectAsStateWithLifecycle()
 
     val mapView = rememberMapView()
     // Открытая панель переживает смену языка (recreate) и смерть процесса:
@@ -328,6 +339,23 @@ fun AppRoot(viewModel: MainViewModel) {
         }
     }
 
+    LaunchedEffect(Unit) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.watchCar() }
+    }
+
+    // Метки пересчитываются на каждый процент заряда и полкилометра пути, а не
+    // на каждую точку GPS: глазом разницы нет, а меток шесть сотен.
+    val battery = car.battery
+    val hereLat = userLocation?.let { (it.latitude * REACH_GRID).roundToInt() / REACH_GRID }
+    val hereLng = userLocation?.let { (it.longitude * REACH_GRID).roundToInt() / REACH_GRID }
+    val arrivalAt = remember(
+        battery?.percent?.roundToInt(), battery?.capacityKwh?.roundToInt(), battery?.per100?.roundToInt(),
+        hereLat, hereLng,
+    ) {
+        if (battery == null || hereLat == null || hereLng == null) null
+        else { to: LatLng -> battery.arrivalAt(to, LatLng(hereLat, hereLng)) }
+    }
+
     val insets = WindowInsets.safeDrawing.asPaddingValues()
 
     Box(Modifier.fillMaxSize()) {
@@ -341,6 +369,7 @@ fun AppRoot(viewModel: MainViewModel) {
             follow = follow,
             driving = driving,
             route = drive?.route,
+            arrivalAt = arrivalAt,
             onLeave = {
                 follow = false
                 viewModel.mapTouched()
@@ -372,7 +401,9 @@ fun AppRoot(viewModel: MainViewModel) {
                         ?: (mapView.mapCenter as GeoPoint).let { Anchor(it.latitude, it.longitude, false) }
                     viewModel.loadNearest(anchor)
                 }
-                Spacer(Modifier.weight(1f))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    ChargePill(car, onClick = { panel = Panel.CAR })
+                }
                 MapButton(AppIcons.Refresh, R.string.btn_refresh) {
                     viewModel.refresh()
                     camera.value++
@@ -388,14 +419,7 @@ fun AppRoot(viewModel: MainViewModel) {
             CircularProgressIndicator(Modifier.align(Alignment.Center))
         }
 
-        Column(
-            Modifier
-                .align(Alignment.BottomEnd)
-                .padding(insets)
-                .padding(16.dp),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        val locateButton = @Composable {
             FloatingActionButton(
                 onClick = requestLocation,
                 containerColor = MaterialTheme.colorScheme.surface,
@@ -409,7 +433,27 @@ fun AppRoot(viewModel: MainViewModel) {
                     Icon(AppIcons.MyLocation, contentDescription = stringResource(R.string.btn_locate))
                 }
             }
-            drive?.let { DriveBar(it, onStop = viewModel::stopDrive) }
+        }
+        val driveBar = @Composable { modifier: Modifier ->
+            drive?.let { DriveBar(it, battery, onStop = viewModel::stopDrive, modifier) }
+        }
+        val bottom = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .padding(insets)
+            .padding(16.dp)
+        // На широком экране — в машине и на телефоне боком — полоса поездки
+        // занимает угол, а не весь низ: дорогу впереди должно быть видно.
+        if (LocalConfiguration.current.screenWidthDp >= WIDE_DP) {
+            Row(bottom, Arrangement.SpaceBetween, Alignment.Bottom) {
+                Box(Modifier.weight(1f)) { driveBar(Modifier.widthIn(max = 440.dp)) }
+                locateButton()
+            }
+        } else {
+            Column(bottom, Arrangement.spacedBy(12.dp), Alignment.End) {
+                locateButton()
+                driveBar(Modifier)
+            }
         }
     }
 
@@ -419,6 +463,7 @@ fun AppRoot(viewModel: MainViewModel) {
                 StationSheet(
                     station = station,
                     nav = prefs.nav,
+                    arrival = battery?.arrivalAt(station, userLocation),
                     onDismiss = { viewModel.select(null) },
                 )
             }
@@ -427,6 +472,7 @@ fun AppRoot(viewModel: MainViewModel) {
         Panel.NEAREST -> NearestSheet(
             viewModel = viewModel,
             fromUser = userLocation != null,
+            arrivalAt = { if (userLocation == null) null else battery?.arrivalAt(it, userLocation) },
             onSelect = { id ->
                 panel = Panel.NONE
                 viewModel.select(id)
@@ -449,6 +495,17 @@ fun AppRoot(viewModel: MainViewModel) {
         )
 
         Panel.ABOUT -> AboutSheet(onDismiss = { panel = Panel.NONE })
+
+        Panel.CAR -> CarSheet(
+            car = car,
+            onManual = viewModel::setCharge,
+            onConnect = { viewModel.connectCar() },
+            onForget = {
+                viewModel.forgetCar()
+                panel = Panel.NONE
+            },
+            onDismiss = { panel = Panel.NONE },
+        )
 
         Panel.NONE -> Unit
     }

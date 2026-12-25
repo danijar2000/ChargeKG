@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.chargekg.app.R
 import com.chargekg.app.data.Connector
 import com.chargekg.app.data.Station
+import com.chargekg.app.domain.Arrival
 import com.chargekg.app.util.NavApp
 import com.chargekg.app.util.NetworkAppResult
 import com.chargekg.app.util.formatDistance
@@ -61,7 +62,7 @@ fun stationLink(station: Station) = "https://chargekg.com/s/${station.id}"
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StationSheet(station: Station, nav: NavApp, onDismiss: () -> Unit) {
+fun StationSheet(station: Station, nav: NavApp, arrival: Arrival?, onDismiss: () -> Unit) {
     val context = LocalContext.current
     // Без промежуточного положения: в нём низ панели уходит за экран вместе
     // с закреплённой кнопкой маршрута. Высота и так по содержимому.
@@ -103,6 +104,11 @@ fun StationSheet(station: Station, nav: NavApp, onDismiss: () -> Unit) {
                     stringResource(R.string.dist_straight, formatDistance(context, air))
                 }
                 Text(text, style = MaterialTheme.typography.bodyMedium)
+            }
+
+            arrival?.let {
+                Spacer(Modifier.height(6.dp))
+                ArrivalLine(it)
             }
 
             // Акции и ограничения доступа. Показывать обязательно: сюда же

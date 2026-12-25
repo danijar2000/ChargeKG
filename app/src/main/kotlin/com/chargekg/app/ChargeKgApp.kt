@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.res.Resources
 import com.chargekg.app.data.Charge24Proof
+import com.chargekg.app.car.CarStore
 import com.chargekg.app.data.ChargeApi
 import com.chargekg.app.data.LiveSources
 import com.chargekg.app.data.LiveUpdater
@@ -55,6 +56,8 @@ class AppContainer(context: Context, apiUrl: String = BuildConfig.API_BASE_URL) 
             presence,
         )
     }
+
+    val car: CarStore by lazy { CarStore(context) }
 
     val updateChecker: UpdateChecker by lazy { UpdateChecker(http) }
 }

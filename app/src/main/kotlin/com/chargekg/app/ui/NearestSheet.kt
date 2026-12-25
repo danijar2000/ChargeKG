@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.chargekg.app.R
 import com.chargekg.app.data.Station
+import com.chargekg.app.domain.Arrival
+import com.chargekg.app.domain.Reach
 import com.chargekg.app.util.formatDistance
 import com.chargekg.app.util.formatDuration
 
@@ -37,6 +39,7 @@ import com.chargekg.app.util.formatDuration
 fun NearestSheet(
     viewModel: MainViewModel,
     fromUser: Boolean,
+    arrivalAt: (Station) -> Arrival?,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -73,7 +76,7 @@ fun NearestSheet(
                     } else {
                         LazyColumn(Modifier.heightIn(max = 460.dp)) {
                             items(s.result.stations, key = { it.id }) { station ->
-                                NearestRow(station) { onSelect(station.id) }
+                                NearestRow(station, arrivalAt(station)) { onSelect(station.id) }
                                 HorizontalDivider()
                             }
                         }
@@ -85,7 +88,7 @@ fun NearestSheet(
 }
 
 @Composable
-private fun NearestRow(station: Station, onClick: () -> Unit) {
+private fun NearestRow(station: Station, arrival: Arrival?, onClick: () -> Unit) {
     val context = LocalContext.current
     Row(
         Modifier
@@ -117,6 +120,11 @@ private fun NearestRow(station: Station, onClick: () -> Unit) {
             }
             if (distance.isNotEmpty()) {
                 Text(distance, style = MaterialTheme.typography.labelMedium)
+            }
+            // Рядом остаётся столько же, сколько сейчас, — повторять это в каждой
+            // строке незачем.
+            if (arrival != null && (arrival.needPercent >= 1 || arrival.reach != Reach.OK)) {
+                ArrivalLine(arrival, Modifier.padding(top = 4.dp))
             }
         }
         if (station.unknownBusy) {

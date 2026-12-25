@@ -5,6 +5,7 @@ import android.location.Location
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.chargekg.app.car.CarState
 import com.chargekg.app.container
 import com.chargekg.app.data.ApiException
 import com.chargekg.app.data.NearestResult
@@ -16,6 +17,7 @@ import com.chargekg.app.data.StationsState
 import com.chargekg.app.data.ThemeMode
 import com.chargekg.app.domain.Filters
 import com.chargekg.app.domain.LatLng
+import com.chargekg.app.domain.Reach
 import com.chargekg.app.domain.Route
 import com.chargekg.app.domain.TRIP_END_MS
 import com.chargekg.app.domain.DRIVE_SPEED
@@ -25,6 +27,8 @@ import com.chargekg.app.domain.metersBetween
 import com.chargekg.app.util.NavApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -32,6 +36,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import kotlin.math.roundToInt
 
@@ -92,6 +97,12 @@ private const val HEADING_SPEED = 3f
 private const val LIVE_MS = 60_000L
 private const val STATUS_MS = 180_000L
 
+/** Как часто спрашиваем заряд у машины. */
+private const val CAR_DRIVE_MS = 10_000L
+private const val CAR_IDLE_MS = 30_000L
+
+private const val STEP_MAX_M = 2_000.0
+
 /** Станцию, выбранную раньше, целью поездки уже не считаем. */
 private const val TARGET_MS = 30 * 60_000L
 
@@ -103,6 +114,8 @@ class MainViewModel(
 
     val stations: StateFlow<StationsState> = container.repository.state
     val prefs: StateFlow<Prefs> = container.settings.state
+
+    val car: StateFlow<CarState> = container.car.state
 
     private val _nearest = MutableStateFlow<NearestState>(NearestState.Idle)
     val nearest: StateFlow<NearestState> = _nearest.asStateFlow()
@@ -182,6 +195,25 @@ class MainViewModel(
         }
     }
 
+    /** Пока приложение на экране машины, спрашивать у неё заряд. */
+    suspend fun watchCar() {
+        try {
+            while (true) {
+                if (container.car.linked) container.car.poll()
+                delay(if (_drive.value != null) CAR_DRIVE_MS else CAR_IDLE_MS)
+            }
+        } finally {
+            withContext(NonCancellable) { container.car.pause() }
+        }
+    }
+
+    fun connectCar() = viewModelScope.launch { container.car.connect() }
+
+    fun forgetCar() = viewModelScope.launch { container.car.forget() }
+
+    fun setCharge(percent: Double, capacityKwh: Double, per100: Double) =
+        container.car.setManual(percent, capacityKwh, per100)
+
     /** Сообщить серверу о запуске; место — если человек дал к нему доступ. */
     fun sayHello(location: Location?) {
         viewModelScope.launch {
@@ -249,6 +281,7 @@ class MainViewModel(
                 return
             }
             arrivedBy = null
+            container.car.charged()
         }
         when {
             drive == null -> if (driving) {
@@ -286,8 +319,13 @@ class MainViewModel(
             // У какой стоим или только что проехали — та не нужна.
             val near = container.repository.withLive(found.stations)
                 .filter { it.id != except && airM(here, it) > AT_STATION_M && filters.matches(it) }
+            // Куда не хватит заряда, туда не ведём, если есть куда ещё.
             // Занятость неизвестна — станция годится, а вот заведомо занятая нет.
-            val station = near.firstOrNull { it.free != 0 } ?: near.firstOrNull() ?: return@launch
+            val battery = car.value.battery
+            val station = near.minByOrNull {
+                val far = battery?.arrivalAt(it, here)?.reach?.let { r -> r == Reach.RISK || r == Reach.NO }
+                (if (far == true) 2 else 0) + (if (it.free == 0) 1 else 0)
+            } ?: return@launch
             val drive = _drive.value ?: return@launch
             if (drive.station != null && !drive.auto) return@launch
             val now = _userLocation.value ?: here
@@ -393,6 +431,11 @@ class MainViewModel(
                 shiftM = last?.distanceTo(location) ?: 0f,
                 course = last?.bearingTo(location) ?: 0f,
             )
+        }
+        if (last != null && location.speed >= DRIVE_SPEED) {
+            // Больше между соседними точками не проехать: это спутники нашлись.
+            val step = last.distanceTo(location).toDouble()
+            if (step < STEP_MAX_M) container.car.travelled(step)
         }
         onMove(location)
     }

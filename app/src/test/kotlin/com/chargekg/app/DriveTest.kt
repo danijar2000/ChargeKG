@@ -206,6 +206,18 @@ class DriveTest {
     }
 
     @Test
+    fun `до ближней по списку не хватит заряда — ведём к той, до которой хватит`() {
+        val far = pbStation(id = "spark:2").toBuilder().setLat(42.88).build()
+        nearest = listOf(far, pbStation())
+        vm.setCharge(percent = 5.0, capacityKwh = 60.0, per100 = 18.0)
+        ride(12)
+        waitFor { vm.drive.value?.station != null }
+        assertEquals(ID, vm.drive.value?.station?.id)
+        // Заряд, указанный вручную, в дороге убывает.
+        assertTrue(vm.car.value.percent!! < 5.0)
+    }
+
+    @Test
     fun `фильтр сменили в дороге — станция подбирается под него сразу`() {
         nearest = listOf(pbStation())
         ride(10)

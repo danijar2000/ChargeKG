@@ -145,4 +145,32 @@
     <string name="drive_no_free">You are heading here, but no ports are free right now</string>
     <string name="drive_stop">End trip</string>
     <string name="drive_arrived">You have arrived</string>
+
+    <string name="percent">%1$d%%</string>
+    <string name="car_title">Car charge</string>
+    <string name="car_pill_empty">Charge?</string>
+    <string name="car_range_short">%1$d km</string>
+    <string name="car_range">Enough for about %1$d km</string>
+    <string name="car_ask">How much charge do you have?</string>
+    <string name="car_live">Live from the car, updates by itself</string>
+    <string name="car_charge">Charge</string>
+    <string name="car_capacity">Battery capacity</string>
+    <string name="car_per_100">Usage per 100 km</string>
+    <string name="car_kwh">%1$d kWh</string>
+    <string name="car_manual_hint">Set the charge once: with the app open it goes down as you drive. The app asks again after 12 hours and after a stop at a charger. This data never leaves your device.</string>
+    <string name="car_map_hint">The map shows how much charge you would have left at distant stations. Faded ones are out of reach.</string>
+    <string name="car_forget">Stop showing charge</string>
+    <string name="car_disconnect">Disconnect the car</string>
+    <string name="car_connect">Connect the car</string>
+    <string name="car_connect_title">You are in the car</string>
+    <string name="car_connect_hint">The app can read charge and usage by itself. Turn on debugging (ADB) in developer settings. The car will ask for permission: tick “Always allow” and confirm. The access is broad, but the app only reads charge, usage and mileage.</string>
+    <string name="car_link_asking">Confirm access in the car’s window…</string>
+    <string name="car_link_off">Debugging is off in the car. Turn it on in developer settings (ADB, port 5555) and tap again.</string>
+    <string name="car_link_denied">The car did not grant access. Tap again and confirm in the window that appears.</string>
+    <string name="car_link_no_data">The car did not report its charge: this model may not be supported yet. Set it below.</string>
+    <string name="reach_ok">≈%1$d%% left on arrival</string>
+    <string name="reach_low">Tight: ≈%1$d%% left on arrival</string>
+    <string name="reach_risk">Charge may not be enough</string>
+    <string name="reach_no">Out of reach by %1$d km</string>
+    <string name="reach_label">≈%1$d%%</string>
 </resources>

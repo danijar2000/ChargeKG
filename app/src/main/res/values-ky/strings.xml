@@ -146,4 +146,32 @@
     <string name="drive_no_free">Бул жакка бара жатасыз, бирок азыр бош порт жок</string>
     <string name="drive_stop">Сапарды бүтүрүү</string>
     <string name="drive_arrived">Жеттиңиз</string>
+
+    <string name="percent">%1$d %%</string>
+    <string name="car_title">Унаанын заряды</string>
+    <string name="car_pill_empty">Заряд?</string>
+    <string name="car_range_short">%1$d км</string>
+    <string name="car_range">Болжол менен %1$d км жетет</string>
+    <string name="car_ask">Азыр заряд канча?</string>
+    <string name="car_live">Маалымат унаадан, өзү жаңырат</string>
+    <string name="car_charge">Заряд</string>
+    <string name="car_capacity">Батареянын сыйымдуулугу</string>
+    <string name="car_per_100">100 км чыгымы</string>
+    <string name="car_kwh">%1$d кВт·с</string>
+    <string name="car_manual_hint">Зарядды бир жолу көрсөтүңүз: тиркеме ачык болсо, жолдо ал өзү азаят. 12 сааттан кийин жана заряддоо жайында токтогондон кийин тиркеме кайра сурайт. Бул маалымат серверге жөнөтүлбөйт.</string>
+    <string name="car_map_hint">Картада алыскы станцияларда канча заряд калары жазылган. Бозоргондоруна заряд жетпейт.</string>
+    <string name="car_forget">Зарядды көрсөтпөө</string>
+    <string name="car_disconnect">Унааны ажыратуу</string>
+    <string name="car_connect">Унааны туташтыруу</string>
+    <string name="car_connect_title">Сиз унаадасыз</string>
+    <string name="car_connect_hint">Тиркеме зарядды жана чыгымды өзү билет. Иштеп чыгуучунун жөндөөлөрүндө ADB күйгүзүлүшү керек. Унаа уруксат сурайт: «Дайыма уруксат берүү» белгилеп, ырастаңыз. Мүмкүнчүлүк кеңири, бирок тиркеме зарядды, чыгымды жана жүргөн жолду гана окуйт.</string>
+    <string name="car_link_asking">Унаанын терезесинде уруксатты ырастаңыз…</string>
+    <string name="car_link_off">Унаада ADB өчүк. Иштеп чыгуучунун жөндөөлөрүнөн күйгүзүп (порт 5555), кайра басыңыз.</string>
+    <string name="car_link_denied">Унаа уруксат берген жок. Кайра басып, чыккан терезеде ырастаңыз.</string>
+    <string name="car_link_no_data">Унаа зарядды берген жок: балким, бул модель азырынча колдоого алынбайт. Аны төмөндө көрсөтүңүз.</string>
+    <string name="reach_ok">Жеткенде ≈%1$d %% калат</string>
+    <string name="reach_low">Араң жетет: ≈%1$d %% калат</string>
+    <string name="reach_risk">Заряд жетпей калышы мүмкүн</string>
+    <string name="reach_no">Жетпейт: %1$d км кем</string>
+    <string name="reach_label">≈%1$d %%</string>
 </resources>

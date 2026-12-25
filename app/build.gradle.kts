@@ -32,6 +32,10 @@ android {
         val apiBase = (project.findProperty("chargekgApi") as String?)
             ?: "https://api.chargekg.com"
         buildConfigField("String", "API_BASE_URL", "\"$apiBase\"")
+
+        // Без машины под рукой её экран проверяют на телефоне: приложение
+        // считает, что оно в BYD, а отвечает ему подставная отладка на порту 5555.
+        buildConfigField("boolean", "FAKE_CAR", "${project.hasProperty("fakeCar")}")
     }
 
     signingConfigs {

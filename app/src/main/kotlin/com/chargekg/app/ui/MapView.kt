@@ -29,9 +29,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.chargekg.app.BuildConfig
+import com.chargekg.app.R
 import com.chargekg.app.data.Station
 import com.chargekg.app.domain.Cluster
+import com.chargekg.app.domain.Arrival
 import com.chargekg.app.domain.LatLng
+import com.chargekg.app.domain.Reach
 import com.chargekg.app.domain.Route
 import com.chargekg.app.domain.SPLIT_ZOOM
 import com.chargekg.app.domain.groupNearby
@@ -118,6 +121,12 @@ fun rememberMapView(): MapView {
 
 /** Дальше этого между двумя точками машина не едет, а сразу встаёт на место. */
 private const val JUMP_M = 500.0
+
+/** Станцию, до которой не доехать, видно, но выбирать её не тянет. */
+private const val UNREACHABLE_ALPHA = 0.35f
+
+/** Дорога съест хотя бы столько процентов — остаток стоит подписать. */
+private const val LABEL_NEED_PERCENT = 5.0
 
 /** Чуть меньше секунды между точками: к следующей машина уже доехала. */
 private const val MOVE_MS = 950L
@@ -255,11 +264,14 @@ fun StationMap(
     follow: Boolean,
     driving: Boolean,
     route: Route?,
+    /** Сколько заряда останется в этом месте; null — заряд или место неизвестны. */
+    arrivalAt: ((LatLng) -> Arrival)?,
     onLeave: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val resources = LocalContext.current.resources
     val line = remember(mapView) { RouteOverlay(resources.displayMetrics.density) }
+    val reach = remember(mapView) { ReachOverlay(resources.displayMetrics.density) }
     val meOverlay = remember(mapView) { MeOverlay(resources.displayMetrics.density, mapView, line) }
     LaunchedEffect(me) {
         if (me == null) return@LaunchedEffect
@@ -279,7 +291,7 @@ fun StationMap(
     DisposableEffect(mapView) {
         // В самый низ: метки станций и машина должны остаться поверх линии.
         mapView.overlays.add(0, line)
-        onDispose { mapView.overlays.remove(line) }
+        onDispose { mapView.overlays.removeAll(listOf(line, reach)) }
     }
     LaunchedEffect(route) {
         line.route = route
@@ -326,12 +338,13 @@ fun StationMap(
     // только для появившейся группы. Смена выделения поэтому стоит двух
     // иконок из кэша, а не шестисот новых объектов.
     val markers = remember(mapView) { HashMap<String, Marker>() }
-    LaunchedEffect(clusters, selectedId) {
+    LaunchedEffect(clusters, selectedId, arrivalAt) {
         // MapView живёт дольше этой функции. Если карта вернулась в
         // композицию, на ней остались метки прежнего прохода, о которых
         // свежая таблица не знает, — без чистки они задвоились бы.
         if (markers.isEmpty()) mapView.overlays.removeAll { it is Marker }
         val alive = HashSet<String>(clusters.size * 2)
+        val far = ArrayList<Pair<Double, ReachLabel>>()
         for (cluster in clusters) {
             alive += cluster.id
             val marker = markers.getOrPut(cluster.id) {
@@ -344,12 +357,26 @@ fun StationMap(
                 }
             }
             bind(marker, mapView, cluster, cluster.id == selectedId, onSelect) { leave() }
+            val arrival = arrivalAt?.invoke(LatLng(cluster.lat, cluster.lng))
+            marker.alpha = if (arrival?.reach == Reach.NO) UNREACHABLE_ALPHA else 1f
+            // В городе заряд у всех станций один и тот же — подписи только
+            // шумели бы. Они нужны там, где дорога его заметно съест.
+            if (arrival != null && arrival.reach != Reach.NO &&
+                (arrival.needPercent >= LABEL_NEED_PERCENT || arrival.reach != Reach.OK)
+            ) {
+                val text = resources.getString(R.string.reach_label, arrival.percent)
+                far += arrival.needPercent to ReachLabel(marker.position, text, arrival.reach)
+            }
         }
         val gone = markers.keys.filter { it !in alive }
         for (id in gone) {
             markers.remove(id)?.let { mapView.overlays.remove(it) }
         }
-        // Новые метки добавляются в конец и легли бы поверх машины.
+        reach.labels = far.sortedBy { it.first }.map { it.second }
+        reach.pins = clusters.map { GeoPoint(it.lat, it.lng) }
+        // Новые метки добавляются в конец и легли бы поверх подписей и машины.
+        mapView.overlays.remove(reach)
+        mapView.overlays.add(reach)
         if (mapView.overlays.remove(meOverlay)) mapView.overlays.add(meOverlay)
         mapView.invalidate()
     }
