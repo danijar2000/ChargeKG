@@ -194,12 +194,20 @@ class MainViewModel(
         }
     }
 
+    /** О доступе к машине спрашиваем сами, но не чаще раза за запуск. */
+    private var carAsked = false
+
     /** Пока приложение на экране машины, спрашивать у неё заряд. */
     suspend fun watchCar() {
+        // Отдельно от опроса: системный вопрос закрывает нас, и опрос прервётся.
+        if (!carAsked && car.value.auto) {
+            carAsked = true
+            connectCar()
+        }
         try {
             while (true) {
                 container.car.expire()
-                if (car.value.linked) container.car.poll()
+                if (car.value.auto) container.car.poll()
                 delay(if (_drive.value != null) CAR_DRIVE_MS else CAR_IDLE_MS)
             }
         } finally {

@@ -166,8 +166,9 @@
     <string name="car_connect">Connect the car</string>
     <string name="car_connect_title">You are in the car</string>
     <string name="car_connect_hint">The app can read charge and usage by itself. Turn on debugging (ADB) in developer settings: this section usually appears after tapping the version number in system information several times. After you tap “Connect the car”, the car will ask for permission: tick “Always allow” and confirm. The access is broad, so accept only this request, and turn debugging off when you no longer need it. The app only reads charge, usage and mileage.</string>
-    <string name="car_link_asking">Confirm access in the car’s window…</string>
-    <string name="car_link_off">Debugging is off in the car. Turn it on in developer settings (ADB, port 5555) and tap again, or set the charge below.</string>
+    <string name="car_link_asking">The car will ask for access: tick “Always allow” and confirm. It will not ask again.</string>
+    <string name="car_answer">The car answered: %1$s</string>
+    <string name="car_link_off">Debugging is off in the car. Newer firmware turns it off every time the screen restarts. Turn it on in developer settings (ADB, port 5555) and tap again, or set the charge below.</string>
     <string name="car_link_denied">The car did not grant access. Tap again and confirm in the window that appears.</string>
     <string name="car_link_no_data">The car did not report its charge. Switch the car on and tap again; if that does not help, this model is not supported yet, so set the charge below.</string>
     <string name="car_guess_hint">Capacity and usage are estimates. Set them for your car.</string>

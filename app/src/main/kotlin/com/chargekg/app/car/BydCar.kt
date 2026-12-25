@@ -18,6 +18,59 @@ import java.security.interfaces.RSAPublicKey
 /** Что машина рассказала о себе; null — этого она не отдаёт. */
 data class CarReading(val percent: Double, val remainKwh: Double?, val odometer: Odometer?)
 
+/** Где в службе машины лежат нужные числа. У разных прошивок места разные. */
+internal data class CarTable(val percent: Int, val remain: Int, val spent: Int, val mileage: Int) {
+    val command: String
+        get() = listOf(
+            Triple(FLOAT, STATISTIC, percent), // заряд, %
+            Triple(FLOAT, POWER, remain), // осталось в батарее, кВт·ч
+            Triple(FLOAT, STATISTIC, spent), // израсходовано за всё время, кВт·ч
+            Triple(INT, STATISTIC, mileage), // пробег
+        ).joinToString("; ") { (type, block, address) -> "service call autoservice $type i32 $block i32 $address" }
+
+    companion object {
+        const val COMMANDS = 4
+        private const val INT = 5
+        private const val FLOAT = 7
+        private const val STATISTIC = 1014
+        private const val POWER = 1005
+
+        /** Leopard 3 и другие на DiLink 4 и 5. */
+        val NEW = CarTable(1246777400, 882901008, 1032871984, 1246765072)
+
+        /** DiLink 3: Song Plus, Yuan Pro. */
+        val OLD = CarTable(1033543720, 882901008, 1033199632, 1033543696)
+
+        /**
+         * Сначала места, которые называет сама прошивка, потом известные нам:
+         * прочитать их у прошивки приложению могут и не разрешить.
+         */
+        val all: List<CarTable> by lazy {
+            listOfNotNull(
+                named { group, name -> field("BYDAutoFeatureIds\$$group", name) ?: field("BYDAutoFeatureIds", name) },
+                NEW, OLD,
+            ).distinct()
+        }
+
+        internal fun named(find: (group: String, name: String) -> Int?): CarTable? {
+            return CarTable(
+                percent = find("Statistic", "STATISTIC_ELEC_PERCENTAGE") ?: return null,
+                remain = find("Power", "POWER_BATTERY_REMAIN_ELECTRICITY") ?: NEW.remain,
+                spent = find("Statistic", "STATISTIC_TOTAL_ELEC_CONSUMPTION") ?: return null,
+                mileage = find("Statistic", "STATISTIC_TOTAL_MILEAGE") ?: return null,
+            )
+        }
+
+        private fun field(owner: String, name: String): Int? = try {
+            Class.forName("android.hardware.bydauto.$owner").getField(name).getInt(null)
+        } catch (_: ReflectiveOperationException) {
+            null
+        } catch (_: LinkageError) {
+            null
+        }
+    }
+}
+
 /**
  * Данные электромобиля BYD, на экране которого запущено приложение.
  *
@@ -25,8 +78,32 @@ data class CarReading(val percent: Double, val remainKwh: Double?, val odometer:
  * зашиты здесь: ничего, кроме чтения этих четырёх чисел, приложение машине не
  * отправляет.
  */
-class BydCar(private val shell: AdbShell) {
-    fun read(ask: Boolean): CarReading? = parse(shell.run(COMMAND, ask))
+class BydCar internal constructor(
+    private val shell: AdbShell,
+    private val tables: List<CarTable> = CarTable.all,
+) {
+    /** Таблица, которая подошла этой машине. */
+    private var known: CarTable? = null
+
+    /** Что машина ответила в последний раз — видно на экране, если заряда нет. */
+    var answer: String = ""
+        private set
+
+    fun read(ask: Boolean): CarReading? {
+        val asked = known?.let(::listOf) ?: tables
+        val text = shell.run(asked.joinToString("; ") { it.command }, ask)
+        answer = brief(text)
+        if ("does not exist" in text) throw IOException("no autoservice")
+        val replies = text.split("Result:").drop(1)
+        if (replies.size != asked.size * CarTable.COMMANDS) return null
+        replies.chunked(CarTable.COMMANDS).forEachIndexed { i, part ->
+            parse(part)?.let {
+                known = asked[i]
+                return it
+            }
+        }
+        return null
+    }
 
     fun close() = shell.close()
 
@@ -40,34 +117,22 @@ class BydCar(private val shell: AdbShell) {
                 runCatching { Class.forName("android.hardware.bydauto.BYDAutoDevice") }.isSuccess
         }
 
-        private const val INT = 5
-        private const val FLOAT = 7
-
-        /** Блок и адрес в службе; проверены владельцами на Leopard 3. */
-        private val FIELDS = listOf(
-            Triple(FLOAT, 1014, 1246777400), // заряд, %
-            Triple(FLOAT, 1005, 882901008), // осталось в батарее, кВт·ч
-            Triple(FLOAT, 1014, 1032871984), // израсходовано за всё время, кВт·ч
-            Triple(INT, 1014, 1246765072), // пробег
-        )
-
-        internal val COMMAND = FIELDS.joinToString("; ") { (type, block, address) ->
-            "service call autoservice $type i32 $block i32 $address"
-        }
-
         /** Длинный ответ печатается дампом, и перед словами стоит адрес строки. */
         private val REPLY =
             Regex("""Parcel\(\s*(?:0x[0-9a-fA-F]+:\s*)?([0-9a-fA-F]{8})(?:\s+([0-9a-fA-F]{8}))?""")
 
-        internal fun parse(text: String): CarReading? {
-            if ("does not exist" in text) throw IOException("в машине нет autoservice")
-            // По одному ответу на команду: отказ в пробеге не должен прятать заряд.
-            val words = text.split("Result:").drop(1).map { reply ->
+        /** Ответ для человека и для нас: только сами числа. */
+        private fun brief(text: String): String =
+            REPLY.findAll(text).joinToString(" ") { it.groupValues[2].ifEmpty { it.groupValues[1] } }
+                .ifEmpty { text.trim().take(120) }
+
+        /** По одному ответу на команду: отказ в пробеге не должен прятать заряд. */
+        internal fun parse(replies: List<String>): CarReading? {
+            val words = replies.map { reply ->
                 val (error, value) = REPLY.find(reply)?.destructured ?: return@map null
                 // Первое слово — признак ошибки, само значение идёт вторым.
                 if (value.isEmpty() || error.any { it != '0' }) null else value.toLong(16).toInt()
             }
-            if (words.size != FIELDS.size) return null
             // Служебные коды вроде 65535, прочитанные как дробь, — почти ноль.
             fun float(i: Int) = words[i]?.let(Float::fromBits)?.toDouble()?.takeIf { it.isFinite() && it >= 0.1 }
 

@@ -116,7 +116,7 @@ fun CarSheet(
                 Fact(R.string.car_per_100, about + stringResource(R.string.car_kwh, car.per100.roundToInt()))
             } else {
                 if (car.inCar) {
-                    Connect(car.link, onConnect)
+                    Connect(car.link, car.answer, onConnect)
                     Spacer(Modifier.height(16.dp))
                 }
                 Knob(
@@ -159,9 +159,9 @@ fun CarSheet(
                 )
             }
             // Связь пропала, а подключение осталось — отключить всё равно можно.
-            if (car.percent != null || car.linked) {
+            if (car.percent != null || car.auto) {
                 TextButton(onClick = onForget, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                    Text(stringResource(if (car.live || car.linked) R.string.car_disconnect else R.string.car_forget))
+                    Text(stringResource(if (car.live || car.auto) R.string.car_disconnect else R.string.car_forget))
                 }
             }
         }
@@ -169,7 +169,7 @@ fun CarSheet(
 }
 
 @Composable
-private fun Connect(link: CarLink, onConnect: () -> Unit) {
+private fun Connect(link: CarLink, answer: String, onConnect: () -> Unit) {
     val context = LocalContext.current
     Surface(
         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -193,6 +193,10 @@ private fun Connect(link: CarLink, onConnect: () -> Unit) {
                 ),
                 style = MaterialTheme.typography.bodyMedium,
             )
+            if (link == CarLink.NO_DATA && answer.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(stringResource(R.string.car_answer, answer), style = MaterialTheme.typography.bodySmall)
+            }
             Spacer(Modifier.height(12.dp))
             val busy = link == CarLink.ASKING || link == CarLink.WAKING
             Button(onClick = onConnect, enabled = !busy, modifier = Modifier.fillMaxWidth()) {

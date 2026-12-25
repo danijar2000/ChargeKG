@@ -54,8 +54,10 @@ data class CarState(
     val percent: Double? = null,
     /** Ёмкость и расход — наша догадка: их не называли ни человек, ни машина. */
     val guessed: Boolean = true,
-    /** Машину подключали раньше: спрашиваем её без напоминаний. */
-    val linked: Boolean = false,
+    /** Спрашивать машину самим: так всегда, пока её не отключили. */
+    val auto: Boolean = false,
+    /** Что машина ответила вместо заряда. */
+    val answer: String = "",
 ) {
     val battery: Battery? get() = percent?.let { Battery(it, capacityKwh, per100) }
     val live: Boolean get() = link == CarLink.LIVE
@@ -124,7 +126,7 @@ class CarStore(
             per100 = prefs.getFloat(KEY_PER_100, DEFAULT_PER_100.toFloat()).toDouble(),
             percent = manualPercent(),
             guessed = !prefs.contains(KEY_CAPACITY),
-            linked = inCar && prefs.getBoolean(KEY_LINKED, false),
+            auto = inCar && !prefs.getBoolean(KEY_DISCONNECTED, false),
         )
     )
     val state: StateFlow<CarState> = _state.asStateFlow()
@@ -168,13 +170,13 @@ class CarStore(
 
     /** Больше не показывать заряд; машину, если она подключена, отключить. */
     suspend fun forget() = reading.withLock {
-        prefs.edit { clearPercent().remove(KEY_WINDOW).putBoolean(KEY_LINKED, false) }
+        prefs.edit { clearPercent().remove(KEY_WINDOW).putBoolean(KEY_DISCONNECTED, true) }
         window = emptyList()
         disconnect()
         withContext(Dispatchers.IO) {
             runCatching(deleteKey).onFailure { Log.w(TAG, "ключ не удалён", it) }
         }
-        _state.update { it.copy(percent = null, link = CarLink.NONE, linked = false) }
+        _state.update { it.copy(percent = null, link = CarLink.NONE, auto = false, answer = "") }
     }
 
     /** Указанный вручную заряд за ночь устаревает, даже если приложение не закрывали. */
@@ -260,9 +262,13 @@ class CarStore(
     private fun SharedPreferences.Editor.forgetStop() =
         remove(KEY_STOP_AT).remove(KEY_STOP_LAT).remove(KEY_STOP_LNG)
 
-    /** Человек нажал «Подключить»: система спросит его о доступе. */
+    /**
+     * Подключиться к машине. В первый раз система спросит о доступе, дальше
+     * ключу верят молча. Если машину отключали, это подключает её снова.
+     */
     suspend fun connect() {
-        _state.update { it.copy(link = CarLink.ASKING) }
+        prefs.edit { remove(KEY_DISCONNECTED) }
+        _state.update { it.copy(link = CarLink.ASKING, auto = true) }
         reading.withLock {
             var link = read(ask = true)
             // Только что включённая машина отдаёт нули ещё несколько секунд.
@@ -274,10 +280,6 @@ class CarStore(
             }
             settle(link)
         }
-        if (_state.value.live) {
-            prefs.edit { putBoolean(KEY_LINKED, true) }
-            _state.update { it.copy(linked = true) }
-        }
     }
 
     suspend fun poll() = reading.withLock { settle(read(ask = false)) }
@@ -286,7 +288,7 @@ class CarStore(
         try {
             val source = car ?: open().also { car = it }
             val answer = source.read(ask)
-            if (answer == null) CarLink.NO_DATA else {
+            if (answer == null) noData(source.answer) else {
                 accept(answer)
                 CarLink.LIVE
             }
@@ -296,15 +298,20 @@ class CarStore(
             CarLink.DENIED
         } catch (e: IOException) {
             Log.w(TAG, "машина не ответила", e)
-            CarLink.NO_DATA
+            noData(e.message ?: e.javaClass.simpleName)
         } catch (e: java.security.GeneralSecurityException) {
             Log.w(TAG, "ключ недоступен", e)
-            CarLink.NO_DATA
+            noData(e.toString())
         } catch (e: java.security.ProviderException) {
             // Так хранилище ключей сообщает о поломках в прошивке.
             Log.w(TAG, "хранилище ключей не работает", e)
-            CarLink.NO_DATA
+            noData(e.toString())
         }
+    }
+
+    private fun noData(answer: String): CarLink {
+        _state.update { it.copy(answer = answer) }
+        return CarLink.NO_DATA
     }
 
     private fun settle(link: CarLink) {
@@ -373,7 +380,7 @@ class CarStore(
         const val KEY_AT = "percent_at"
         const val KEY_CAPACITY = "capacity"
         const val KEY_PER_100 = "per100"
-        const val KEY_LINKED = "linked"
+        const val KEY_DISCONNECTED = "disconnected"
         const val KEY_WINDOW = "window"
         const val KEY_LAT = "lat"
         const val KEY_LNG = "lng"

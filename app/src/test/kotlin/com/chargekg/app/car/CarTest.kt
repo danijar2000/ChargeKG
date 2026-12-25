@@ -24,6 +24,9 @@ class CarTest {
     private var fake: FakeCar? = null
     private var now = 1_000_000_000L
     private var keysDeleted = 0
+    private var tables = listOf(CarTable.NEW)
+
+    private fun parse(text: String) = BydCar.parse(text.split("Result:").drop(1))
 
     @Before
     fun clean() {
@@ -42,7 +45,7 @@ class CarTest {
         }
 
     private fun store(port: Int, inCar: Boolean = true) =
-        CarStore(context, inCar, { now }, { now }, wakeMs = 1, deleteKey = { keysDeleted++ }) { BydCar(AdbShell(key, port, replyMs = 2_000, askMs = 2_000)) }
+        CarStore(context, inCar, { now }, { now }, wakeMs = 1, deleteKey = { keysDeleted++ }) { BydCar(AdbShell(key, port, replyMs = 2_000, askMs = 2_000), tables) }
 
     @Test
     fun `машина спрашивает доступ один раз и отдаёт заряд и расход`() = runBlocking {
@@ -54,7 +57,7 @@ class CarTest {
         assertEquals(64.0, state.percent!!, 0.001)
         assertEquals(60.0, state.capacityKwh, 0.01)
         assertEquals(18.0, state.per100, 0.01)
-        assertTrue(store.state.value.linked)
+        assertTrue(store.state.value.auto)
         assertFalse(state.guessed)
 
         store.pause()
@@ -68,7 +71,7 @@ class CarTest {
         store(car.port).poll()
         val parts = car.commands.single().removePrefix("shell:").split("; ")
         assertEquals(4, parts.size)
-        assertTrue(parts.all { Regex("service call autoservice [57] i32 \\d+ i32 \\d+").matches(it) })
+        assertTrue(parts.all { Regex("service call autoservice [57] i32 \\d+ i32 -?\\d+").matches(it) })
     }
 
     @Test
@@ -81,11 +84,59 @@ class CarTest {
     }
 
     @Test
+    fun `в машине подключаемся сами, а отключённую не трогаем`() = runBlocking {
+        val car = car(trusted = true)
+        val store = store(car.port)
+        assertTrue(store.state.value.auto)
+        assertFalse(store(car.port, inCar = false).state.value.auto)
+        store.forget()
+        assertFalse(store(car.port).state.value.auto)
+        store.connect()
+        assertTrue(store(car.port).state.value.auto)
+    }
+
+    @Test
+    fun `на старой прошивке заряд лежит в другом месте`() = runBlocking {
+        val car = car(trusted = true)
+        val good = car.reply
+        tables = listOf(CarTable.NEW, CarTable.OLD)
+        car.reply = FakeCar.line(65535).repeat(4) + good
+        val store = store(car.port)
+        store.poll()
+        assertEquals(64.0, store.state.value.percent!!, 0.001)
+        // Дальше спрашиваем только подошедшее место.
+        car.reply = good
+        store.poll()
+        assertEquals(CarLink.LIVE, store.state.value.link)
+        assertEquals("shell:" + CarTable.OLD.command, car.commands.last())
+    }
+
+    @Test
+    fun `места берутся у прошивки по именам`() {
+        val names = mapOf(
+            "STATISTIC_ELEC_PERCENTAGE" to 1, "STATISTIC_TOTAL_ELEC_CONSUMPTION" to 3, "STATISTIC_TOTAL_MILEAGE" to -4,
+        )
+        assertEquals(CarTable(1, CarTable.NEW.remain, 3, -4), CarTable.named { _, name -> names[name] })
+        assertNull(CarTable.named { _, _ -> null })
+    }
+
+    @Test
+    fun `вместо заряда видно, что ответила машина`() = runBlocking {
+        val car = car(trusted = true)
+        car.reply = FakeCar.line(65535).repeat(4)
+        val store = store(car.port)
+        store.poll()
+        assertEquals("0000ffff 0000ffff 0000ffff 0000ffff", store.state.value.answer)
+        car.reply = "service: Service autoservice does not exist\n"
+        store.poll()
+        assertEquals("no autoservice", store.state.value.answer)
+    }
+
+    @Test
     fun `отказ и выключенная отладка различаются`() = runBlocking {
         val store = store(car(trusted = false, allow = false).port)
         store.connect()
         assertEquals(CarLink.DENIED, store.state.value.link)
-        assertFalse(store.state.value.linked)
 
         val free = java.net.ServerSocket(0).use { it.localPort }
         val off = store(free)
@@ -112,16 +163,16 @@ class CarTest {
     fun `вместо значения машина прислала отказ`() {
         val good = FakeCar.line(64f.toRawBits())
         for (bad in listOf(65535, 1048575, -10013, -10011, (-1f).toRawBits(), Float.NaN.toRawBits(), 0)) {
-            assertNull("$bad", BydCar.parse(FakeCar.line(bad) + good + good + good))
+            assertNull("$bad", parse(FakeCar.line(bad) + good + good + good))
         }
-        assertNull(BydCar.parse("Result: Parcel(ffffffff 42800000 '....')\n" + good + good + good))
-        assertNull(BydCar.parse(""))
+        assertNull(parse("Result: Parcel(ffffffff 42800000 '....')\n" + good + good + good))
+        assertNull(BydCar.parse(List(4) { "" }))
     }
 
     @Test
     fun `пробег бывает в десятых и в целых километрах`() {
-        val tenths = BydCar.parse(FakeCar.answer(50f, 30f, 1_800f, 100_000))!!.odometer!!
-        val whole = BydCar.parse(FakeCar.answer(50f, 30f, 1_800f, 10_000))!!.odometer!!
+        val tenths = parse(FakeCar.answer(50f, 30f, 1_800f, 100_000))!!.odometer!!
+        val whole = parse(FakeCar.answer(50f, 30f, 1_800f, 10_000))!!.odometer!!
         assertEquals(10_000.0, tenths.km, 0.01)
         assertEquals(10_000.0, whole.km, 0.01)
     }
@@ -130,10 +181,10 @@ class CarTest {
     fun `отказ по пробегу не прячет заряд`() {
         val good = FakeCar.line(64f.toRawBits())
         for (bad in listOf("Result: Parcel(Error: 0xfffffffffffffffe \"No such file\")\n", "Result: \n")) {
-            assertEquals(64.0, BydCar.parse(good + good + good + bad)!!.percent, 0.001)
+            assertEquals(64.0, parse(good + good + good + bad)!!.percent, 0.001)
         }
         val dump = "Result: Parcel(\n  0x00000000: 00000000 42800000 '......B')\n"
-        assertEquals(64.0, BydCar.parse(dump + good + good + good)!!.percent, 0.001)
+        assertEquals(64.0, parse(dump + good + good + good)!!.percent, 0.001)
     }
 
     @Test
@@ -161,7 +212,7 @@ class CarTest {
                 return key.sign(data)
             }
         }
-        val store = CarStore(context, true, { now }, { now }) { BydCar(AdbShell(flaky, car.port, 2_000, 2_000)) }
+        val store = CarStore(context, true, { now }, { now }) { BydCar(AdbShell(flaky, car.port, 2_000, 2_000), tables) }
         store.poll()
         assertEquals(CarLink.NO_DATA, store.state.value.link)
         broken = false
@@ -178,11 +229,11 @@ class CarTest {
         now += 200_000
         store.poll()
         assertNull(store.state.value.percent)
-        assertTrue(store.state.value.linked)
+        assertTrue(store.state.value.auto)
         store.forget()
-        assertFalse(store.state.value.linked)
+        assertFalse(store.state.value.auto)
         assertEquals(1, keysDeleted)
-        assertFalse(store(car.port).state.value.linked)
+        assertFalse(store(car.port).state.value.auto)
     }
 
     @Test
