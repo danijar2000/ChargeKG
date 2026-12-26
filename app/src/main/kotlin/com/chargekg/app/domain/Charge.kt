@@ -53,30 +53,5 @@ val SANE_CAPACITY = 10.0..200.0
 /** Показания счётчиков машины: пробег и сколько энергии ушло за всё время. */
 data class Odometer(val km: Double, val kwh: Double)
 
-/** Расход считается по последним стольким километрам… */
-private const val WINDOW_KM = 60.0
-
-/** …и только когда их набралось достаточно. */
-private const val MIN_WINDOW_KM = 10.0
-private const val STEP_KM = 2.0
-
-/** Добавить показания; старое, лишнее и сбойное выбрасывается. */
-fun List<Odometer>.plusReading(next: Odometer): List<Odometer> {
-    val last = lastOrNull() ?: return listOf(next)
-    val km = next.km - last.km
-    // Счётчики только растут, а сотню километров между опросами не проехать,
-    // разве что приложение долго не открывали: тогда окно начинается заново.
-    if (km < 0 || next.kwh < last.kwh || km > WINDOW_KM) return listOf(next)
-    if (km < STEP_KM) return this
-    return (this + next).dropWhile { next.km - it.km > WINDOW_KM }
-}
-
-/** Свежий расход по окну, а пока оно короткое — средний за всю жизнь машины. */
-fun averagePer100(window: List<Odometer>, now: Odometer): Double? {
-    val first = window.firstOrNull()
-    if (first != null && now.km - first.km >= MIN_WINDOW_KM) {
-        val recent = (now.kwh - first.kwh) / (now.km - first.km) * 100
-        if (recent in SANE_PER_100) return recent
-    }
-    return (now.kwh / now.km * 100).takeIf { it in SANE_PER_100 }
-}
+/** Средний расход за всю жизнь машины; null — счётчики сбоят. */
+val Odometer.per100: Double? get() = (kwh / km * 100).takeIf { it in SANE_PER_100 }

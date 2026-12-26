@@ -16,30 +16,37 @@ import java.security.UnrecoverableKeyException
 import java.security.interfaces.RSAPublicKey
 
 /** Что машина рассказала о себе; null — этого она не отдаёт. */
-data class CarReading(val percent: Double, val remainKwh: Double?, val odometer: Odometer?)
+data class CarReading(
+    val percent: Double,
+    val remainKwh: Double?,
+    val odometer: Odometer?,
+    /** Запас хода, который машина показывает на приборке. */
+    val rangeKm: Int?,
+)
 
 /** Где в службе машины лежат нужные числа. У разных прошивок места разные. */
-internal data class CarTable(val percent: Int, val remain: Int, val spent: Int, val mileage: Int) {
+internal data class CarTable(val percent: Int, val remain: Int, val spent: Int, val mileage: Int, val range: Int) {
     val command: String
         get() = listOf(
             Triple(FLOAT, STATISTIC, percent), // заряд, %
             Triple(FLOAT, POWER, remain), // осталось в батарее, кВт·ч
             Triple(FLOAT, STATISTIC, spent), // израсходовано за всё время, кВт·ч
             Triple(INT, STATISTIC, mileage), // пробег
+            Triple(INT, STATISTIC, range), // запас хода, км
         ).joinToString("; ") { (type, block, address) -> "service call autoservice $type i32 $block i32 $address" }
 
     companion object {
-        const val COMMANDS = 4
+        const val COMMANDS = 5
         private const val INT = 5
         private const val FLOAT = 7
         private const val STATISTIC = 1014
         private const val POWER = 1005
 
         /** Leopard 3 и другие на DiLink 4 и 5. */
-        val NEW = CarTable(1246777400, 882901008, 1032871984, 1246765072)
+        val NEW = CarTable(1246777400, 882901008, 1032871984, 1246765072, 1246765118)
 
         /** DiLink 3: Song Plus, Yuan Pro. */
-        val OLD = CarTable(1033543720, 882901008, 1033199632, 1033543696)
+        val OLD = CarTable(1033543720, 882901008, 1033199632, 1033543696, 1033203771)
 
         /**
          * Сначала места, которые называет сама прошивка, потом известные нам:
@@ -58,6 +65,7 @@ internal data class CarTable(val percent: Int, val remain: Int, val spent: Int, 
                 remain = find("Power", "POWER_BATTERY_REMAIN_ELECTRICITY") ?: NEW.remain,
                 spent = find("Statistic", "STATISTIC_TOTAL_ELEC_CONSUMPTION") ?: return null,
                 mileage = find("Statistic", "STATISTIC_TOTAL_MILEAGE") ?: return null,
+                range = find("Statistic", "STATISTIC_ELEC_DRIVING_RANGE") ?: NEW.range,
             )
         }
 
@@ -75,7 +83,7 @@ internal data class CarTable(val percent: Int, val remain: Int, val spent: Int, 
  * Данные электромобиля BYD, на экране которого запущено приложение.
  *
  * Их отдаёт системная служба autoservice, и только оболочке отладки. Команды
- * зашиты здесь: ничего, кроме чтения этих четырёх чисел, приложение машине не
+ * зашиты здесь: ничего, кроме чтения этих пяти чисел, приложение машине не
  * отправляет.
  */
 class BydCar internal constructor(
@@ -117,6 +125,9 @@ class BydCar internal constructor(
                 runCatching { Class.forName("android.hardware.bydauto.BYDAutoDevice") }.isSuccess
         }
 
+        /** Ноль — машина ещё не проснулась, 2046 и больше — служебные коды. */
+        private val RANGE_KM = 1..2000
+
         /** Длинный ответ печатается дампом, и перед словами стоит адрес строки. */
         private val REPLY =
             Regex("""Parcel\(\s*(?:0x[0-9a-fA-F]+:\s*)?([0-9a-fA-F]{8})(?:\s+([0-9a-fA-F]{8}))?""")
@@ -138,7 +149,7 @@ class BydCar internal constructor(
 
             // Ноль машина отдаёт и пока не проснулась: с нулём всё равно не едут.
             val percent = float(0)?.takeIf { it <= 100 } ?: return null
-            return CarReading(percent, float(1)?.takeIf { it <= 200 }, odometer(words[3], float(2)))
+            return CarReading(percent, float(1)?.takeIf { it <= 200 }, odometer(words[3], float(2)), words[4]?.takeIf { it in RANGE_KM })
         }
 
         /**

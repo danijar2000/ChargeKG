@@ -38,6 +38,11 @@ class DriveTest {
     @Volatile
     private var routeCode = 200
 
+    /** Линия маршрута; пустая — прямая от машины к станции. */
+    @Volatile
+    private var line = ""
+    private val routeAsked = java.util.concurrent.CopyOnWriteArrayList<String?>()
+
     /** Ответ /v2/nearest; null — сервер его не дал. */
     @Volatile
     private var nearest: List<Station>? = null
@@ -54,7 +59,10 @@ class DriveTest {
                 request.path!!.startsWith("/v2/route") -> {
                     asked.incrementAndGet()
                     if (routeCode != 200) MockResponse().setResponseCode(routeCode)
-                    else proto(Route.newBuilder().setRoadM(2400).setRoadS(240).build())
+                    else {
+                        routeAsked += request.requestUrl!!.queryParameter("bearing")
+                        proto(Route.newBuilder().setRoadM(2400).setRoadS(240).setPolyline(line).build())
+                    }
                 }
                 request.path!!.startsWith("/v2/nearest") -> {
                     nearestAsked += request.requestUrl!!.queryParameter("bearing")
@@ -137,6 +145,50 @@ class DriveTest {
         waitFor { vm.drive.value?.route != null }
         ride(15, lng = 74.605)
         waitFor { asked.get() == 2 }
+    }
+
+    @Test
+    fun `встали на светофоре — маршрут всё равно строится по ходу`() {
+        ride(25)
+        ride(3, speed = 0f)
+        vm.select(ID)
+        waitFor { vm.drive.value?.route != null }
+        assertEquals(listOf<String?>("0"), routeAsked.toList())
+    }
+
+    @Test
+    fun `маршрут ведёт назад — строим заново, а не ждём разворота`() {
+        // Линия с севера на юг, а мы по той же улице едем на север.
+        line = encode(listOf(42.79 to 74.6, 42.785 to 74.6, 42.78 to 74.6, 42.775 to 74.6))
+        ride(1, speed = 0f)
+        vm.select(ID)
+        ride(10)
+        waitFor { vm.drive.value?.route != null }
+        line = ""
+        ride(12)
+        waitFor { asked.get() == 2 }
+        ride(12)
+        assertEquals(2, asked.get())
+    }
+
+    private fun encode(points: List<Pair<Double, Double>>): String {
+        val out = StringBuilder()
+        var last = 0L to 0L
+        fun put(delta: Long) {
+            var v = if (delta < 0) (delta shl 1).inv() else delta shl 1
+            while (v >= 0x20) {
+                out.append(((v and 0x1f or 0x20) + 63).toInt().toChar())
+                v = v shr 5
+            }
+            out.append((v + 63).toInt().toChar())
+        }
+        for ((a, b) in points) {
+            val now = Math.round(a * 1e5) to Math.round(b * 1e5)
+            put(now.first - last.first)
+            put(now.second - last.second)
+            last = now
+        }
+        return out.toString()
     }
 
     @Test

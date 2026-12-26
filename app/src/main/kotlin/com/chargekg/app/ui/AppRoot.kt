@@ -42,10 +42,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -68,6 +73,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.util.TileSystem
@@ -94,6 +101,9 @@ private const val LIVE_STEP_M = 300f
 
 /** Зум в поездке: видно ближайшие повороты. */
 private const val DRIVE_ZOOM = 18.0
+
+/** От середины машины до полосы поездки под ней. */
+private val CAR_MARGIN = 48.dp
 
 /** Столько карту в поездке не трогают — и она возвращается к машине. */
 private const val DRIVE_RETURN_MS = 15_000L
@@ -167,6 +177,7 @@ fun AppRoot(viewModel: MainViewModel) {
                 }
                 // aboveSheet считает, что север вверху; в поездке это не так.
                 mapView.mapOrientation = 0f
+                mapView.shiftCenter(0)
                 val zoom = maxOf(mapView.zoomLevelDouble, if (grouped) SPLIT_ZOOM else STATION_ZOOM)
                 mapView.controller.animateTo(aboveSheet(station.lat, station.lng, zoom, mapView.height), zoom, null)
             } else if (stationsState.origin == DataOrigin.NETWORK) {
@@ -181,15 +192,31 @@ fun AppRoot(viewModel: MainViewModel) {
         }
     }
 
+    // Полоса поездки закрывает низ карты: машина встаёт над ней, а там, где
+    // полоса сбоку, — просто внизу.
+    var barBounds by remember { mutableStateOf<Rect?>(null) }
+    val carMargin = with(LocalDensity.current) { CAR_MARGIN.roundToPx() }
+    fun carOffset(): Int {
+        val height = mapView.height
+        val bar = barBounds?.takeIf { mapView.width / 2f in it.left - carMargin..it.right + carMargin }
+        return carOffset(height, bar?.top?.roundToInt() ?: height, carMargin)
+    }
+
     // Поехали: карточка больше не нужна, карта встаёт на машину.
     fun followDrive() {
         val here = viewModel.userLocation.value ?: return
+        mapView.shiftCenter(carOffset())
         mapView.controller.animateTo(GeoPoint(here.latitude, here.longitude), DRIVE_ZOOM, null)
         follow = true
     }
     LaunchedEffect(driving) {
-        if (!driving) return@LaunchedEffect
+        if (!driving) {
+            barBounds = null
+            return@LaunchedEffect
+        }
         viewModel.select(null)
+        // Где встать машине, видно, только когда полоса поездки уже на экране.
+        snapshotFlow { barBounds }.filterNotNull().first()
         followDrive()
     }
     LaunchedEffect(Unit) {
@@ -372,6 +399,7 @@ fun AppRoot(viewModel: MainViewModel) {
             me = userLocation,
             follow = follow,
             driving = driving,
+            carOffset = carOffset(),
             route = drive?.route,
             arrivalAt = arrivalAt,
             onLeave = {
@@ -439,7 +467,7 @@ fun AppRoot(viewModel: MainViewModel) {
             }
         }
         val driveBar = @Composable { modifier: Modifier ->
-            drive?.let { DriveBar(it, battery, onStop = viewModel::stopDrive, modifier) }
+            drive?.let { DriveBar(it, battery, onStop = viewModel::stopDrive, modifier.onGloballyPositioned { at -> barBounds = at.boundsInRoot() }) }
         }
         val bottom = Modifier
             .align(Alignment.BottomCenter)

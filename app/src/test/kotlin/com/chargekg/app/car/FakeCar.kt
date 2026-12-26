@@ -86,7 +86,7 @@ class FakeCar(private val key: AdbKey, @Volatile var trusted: Boolean, private v
 
         fun line(value: Int) = "Result: Parcel(00000000 %08x   '....')\n".format(value)
 
-        fun answer(percent: Float, remain: Float, spent: Float, mileage: Int) =
-            line(percent.toRawBits()) + line(remain.toRawBits()) + line(spent.toRawBits()) + line(mileage)
+        fun answer(percent: Float, remain: Float, spent: Float, mileage: Int, range: Int = 355) =
+            line(percent.toRawBits()) + line(remain.toRawBits()) + line(spent.toRawBits()) + line(mileage) + line(range)
     }
 }

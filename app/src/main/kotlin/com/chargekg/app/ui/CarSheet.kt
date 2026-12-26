@@ -103,6 +103,13 @@ fun CarSheet(
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            car.dashKm?.let {
+                                Text(
+                                    stringResource(R.string.car_dash, it),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
@@ -114,6 +121,13 @@ fun CarSheet(
                 Spacer(Modifier.height(12.dp))
                 Fact(R.string.car_capacity, about + stringResource(R.string.car_kwh, car.capacityKwh.roundToInt()))
                 Fact(R.string.car_per_100, about + stringResource(R.string.car_kwh, car.per100.roundToInt()))
+                if (car.measuredKm > 0) {
+                    Text(
+                        stringResource(R.string.car_measured, car.measuredKm),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             } else {
                 if (car.inCar) {
                     Connect(car.link, car.answer, onConnect)

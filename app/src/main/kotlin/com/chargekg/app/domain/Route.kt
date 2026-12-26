@@ -1,5 +1,7 @@
 package com.chargekg.app.domain
 
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -11,6 +13,18 @@ fun metersBetween(a: LatLng, b: LatLng): Double =
     hypot((b.lat - a.lat) * M_PER_DEG, (b.lng - a.lng) * M_PER_DEG * cos(Math.toRadians(a.lat)))
 
 private const val M_PER_DEG = 111_320.0
+
+/** Курс из [a] в [b], градусы от севера: 0..360. */
+fun bearing(a: LatLng, b: LatLng): Float {
+    val dx = (b.lng - a.lng) * cos(Math.toRadians(a.lat))
+    return ((Math.toDegrees(atan2(dx, b.lat - a.lat)) + 360) % 360).toFloat()
+}
+
+/** Линия ведёт навстречу, если расходится с курсом сильнее. */
+private const val AGAINST_DEG = 120f
+
+/** Отрезки линии в этих пределах считаем дорогой, по которой едет машина. */
+private const val SAME_ROAD_M = 40.0
 
 /**
  * Где машина относительно маршрута: насколько в стороне и сколько осталось.
@@ -34,19 +48,40 @@ class Route(val points: List<LatLng>, private val meters: Int, private val secon
     /** Ближайшее место линии, начиная с отрезка [from] и не дальше [windowM] от него. */
     fun snap(at: LatLng, from: Int = 0, windowM: Double = Double.MAX_VALUE): Snap {
         var best = Snap(from, 0.0, Double.MAX_VALUE)
-        val kx = M_PER_DEG * cos(Math.toRadians(at.lat))
         for (i in from until points.size - 1) {
             if (tail[from] - tail[i] > windowM) break
-            val ax = (points[i].lng - at.lng) * kx
-            val ay = (points[i].lat - at.lat) * M_PER_DEG
-            val dx = (points[i + 1].lng - points[i].lng) * kx
-            val dy = (points[i + 1].lat - points[i].lat) * M_PER_DEG
-            val len2 = dx * dx + dy * dy
-            val t = if (len2 == 0.0) 0.0 else (-(ax * dx + ay * dy) / len2).coerceIn(0.0, 1.0)
-            val d = hypot(ax + dx * t, ay + dy * t)
-            if (d < best.offM) best = Snap(i, t, d)
+            val here = snapTo(at, i)
+            if (here.offM < best.offM) best = here
         }
         return best
+    }
+
+    /**
+     * Машина едет по линии, но в обратную сторону. Если рядом есть и попутный
+     * или поперечный отрезок — это петля или перекрёсток, и всё в порядке.
+     */
+    fun against(at: LatLng, course: Float): Boolean {
+        var found = false
+        // Первый и последний отрезки ведут от машины и к станции, а не по дороге.
+        for (i in 1 until points.size - 2) {
+            if (points[i] == points[i + 1]) continue
+            if (snapTo(at, i).offM > SAME_ROAD_M) continue
+            if (abs(turn(course, bearing(points[i], points[i + 1]))) <= AGAINST_DEG) return false
+            found = true
+        }
+        return found
+    }
+
+    /** Ближайшее место отрезка [i]. */
+    private fun snapTo(at: LatLng, i: Int): Snap {
+        val kx = M_PER_DEG * cos(Math.toRadians(at.lat))
+        val ax = (points[i].lng - at.lng) * kx
+        val ay = (points[i].lat - at.lat) * M_PER_DEG
+        val dx = (points[i + 1].lng - points[i].lng) * kx
+        val dy = (points[i + 1].lat - points[i].lat) * M_PER_DEG
+        val len2 = dx * dx + dy * dy
+        val t = if (len2 == 0.0) 0.0 else (-(ax * dx + ay * dy) / len2).coerceIn(0.0, 1.0)
+        return Snap(i, t, hypot(ax + dx * t, ay + dy * t))
     }
 
     fun progress(at: LatLng): Progress {

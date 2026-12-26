@@ -3,7 +3,8 @@ package com.chargekg.app.ui
 import android.location.Location
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -96,6 +97,7 @@ fun BatteryGlyph(percent: Double?, color: Color, width: Dp, modifier: Modifier =
 }
 
 /** Заряд на карте: процент и на сколько хватит. Нажатие открывает машину. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChargePill(car: CarState, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val battery = car.battery
@@ -116,16 +118,19 @@ fun ChargePill(car: CarState, onClick: () -> Unit, modifier: Modifier = Modifier
             if (battery == null) {
                 Text(stringResource(R.string.car_pill_empty), style = MaterialTheme.typography.labelLarge, maxLines = 1)
             } else {
-                Column {
+                // Километры — рядом с процентом, а на узком экране под ним.
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         stringResource(R.string.percent, battery.percent.roundToInt()),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                     )
+                    // Число с приборки — как есть, свой расчёт — со знаком «примерно».
                     Text(
-                        stringResource(R.string.car_range_short, battery.rangeKm),
-                        style = MaterialTheme.typography.labelSmall,
+                        car.dashKm?.let { stringResource(R.string.car_range_short, it) }
+                            ?: stringResource(R.string.car_range_about, battery.rangeKm),
+                        style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )

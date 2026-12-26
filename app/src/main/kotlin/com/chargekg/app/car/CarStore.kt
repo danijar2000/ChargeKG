@@ -7,12 +7,12 @@ import android.util.Log
 import com.chargekg.app.domain.Battery
 import com.chargekg.app.domain.DRIVE_SPEED
 import com.chargekg.app.domain.LatLng
-import com.chargekg.app.domain.Odometer
+import com.chargekg.app.domain.Mark
 import com.chargekg.app.domain.ROAD_FACTOR
 import com.chargekg.app.domain.SANE_CAPACITY
-import com.chargekg.app.domain.averagePer100
+import com.chargekg.app.domain.Usage
 import com.chargekg.app.domain.metersBetween
-import com.chargekg.app.domain.plusReading
+import com.chargekg.app.domain.per100
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,6 +54,10 @@ data class CarState(
     val percent: Double? = null,
     /** Ёмкость и расход — наша догадка: их не называли ни человек, ни машина. */
     val guessed: Boolean = true,
+    /** Расход посчитан по стольким километрам своих поездок. */
+    val measuredKm: Int = 0,
+    /** Запас хода с приборки машины; null — она его не отдала. */
+    val dashKm: Int? = null,
     /** Спрашивать машину самим: так всегда, пока её не отключили. */
     val auto: Boolean = false,
     /** Что машина ответила вместо заряда. */
@@ -111,7 +115,7 @@ class CarStore(
     private val reading = Mutex()
     private var car: BydCar? = null
     private var liveAt = 0L
-    private var window = loadWindow()
+    private var usage = loadUsage()
 
     /** Где машина была в последний раз; time = null — ещё до перезапуска. */
     private class Fix(val at: LatLng, val time: Long?)
@@ -170,13 +174,13 @@ class CarStore(
 
     /** Больше не показывать заряд; машину, если она подключена, отключить. */
     suspend fun forget() = reading.withLock {
-        prefs.edit { clearPercent().remove(KEY_WINDOW).putBoolean(KEY_DISCONNECTED, true) }
-        window = emptyList()
+        prefs.edit { clearPercent().remove(KEY_USAGE).putBoolean(KEY_DISCONNECTED, true) }
+        usage = Usage()
         disconnect()
         withContext(Dispatchers.IO) {
             runCatching(deleteKey).onFailure { Log.w(TAG, "ключ не удалён", it) }
         }
-        _state.update { it.copy(percent = null, link = CarLink.NONE, auto = false, answer = "") }
+        _state.update { it.copy(percent = null, dashKm = null, measuredKm = 0, link = CarLink.NONE, auto = false, answer = "") }
     }
 
     /** Указанный вручную заряд за ночь устаревает, даже если приложение не закрывали. */
@@ -318,7 +322,7 @@ class CarStore(
         if (link == CarLink.LIVE) return
         // Один пропущенный ответ в дороге — не повод убирать заряд с экрана.
         if (_state.value.live && uptime() - liveAt < LIVE_TTL_MS) return
-        _state.update { it.copy(link = link, percent = if (it.live) null else it.percent) }
+        _state.update { it.copy(link = link, percent = if (it.live) null else it.percent, dashKm = null) }
     }
 
     private fun accept(r: CarReading) {
@@ -334,12 +338,12 @@ class CarStore(
             prefs.edit { putFloat(KEY_CAPACITY, capacity.toFloat()) }
         }
         val per100 = r.odometer?.let { now ->
-            val next = window.plusReading(now)
-            if (next !== window) {
-                window = next
-                prefs.edit { putString(KEY_WINDOW, next.joinToString(";") { "${it.km},${it.kwh}" }) }
+            val next = usage + Mark(now.km, r.percent, clock())
+            if (next != usage) {
+                usage = next
+                prefs.edit { putString(KEY_USAGE, next.encode()) }
             }
-            averagePer100(next, now)
+            next.per100(capacity ?: _state.value.capacityKwh, usual = now.per100 ?: DEFAULT_PER_100)
         }
         _state.update {
             it.copy(
@@ -347,6 +351,8 @@ class CarStore(
                 percent = r.percent,
                 capacityKwh = capacity ?: it.capacityKwh,
                 per100 = per100 ?: it.per100,
+                measuredKm = usage.km.toInt(),
+                dashKm = r.rangeKm,
                 guessed = it.guessed && capacity == null,
             )
         }
@@ -367,12 +373,8 @@ class CarStore(
     private fun loadPlace(): Fix? = if (!prefs.contains(KEY_LAT)) null else
         Fix(LatLng(prefs.getFloat(KEY_LAT, 0f).toDouble(), prefs.getFloat(KEY_LNG, 0f).toDouble()), null)
 
-    private fun loadWindow(): List<Odometer> = runCatching {
-        prefs.getString(KEY_WINDOW, null).orEmpty().split(';').filter { it.isNotEmpty() }.map {
-            val (km, kwh) = it.split(',')
-            Odometer(km.toDouble(), kwh.toDouble())
-        }
-    }.getOrDefault(emptyList())
+    private fun loadUsage(): Usage =
+        runCatching { prefs.getString(KEY_USAGE, null)?.let(Usage::decode) }.getOrNull() ?: Usage()
 
     private companion object {
         const val TAG = "CarStore"
@@ -381,7 +383,7 @@ class CarStore(
         const val KEY_CAPACITY = "capacity"
         const val KEY_PER_100 = "per100"
         const val KEY_DISCONNECTED = "disconnected"
-        const val KEY_WINDOW = "window"
+        const val KEY_USAGE = "usage"
         const val KEY_LAT = "lat"
         const val KEY_LNG = "lng"
         const val KEY_STOP_AT = "stop_at"

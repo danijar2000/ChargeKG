@@ -119,6 +119,28 @@ fun rememberMapView(): MapView {
     return mapView
 }
 
+/** В поездке машина стоит на этой доле высоты экрана: видеть надо дорогу впереди. */
+private const val CAR_AT = 0.75
+
+/**
+ * На сколько пикселей ниже середины экрана высотой [height] держать машину.
+ * [floor] — верх того, что закрывает низ карты, [margin] — отступ от него.
+ */
+fun carOffset(height: Int, floor: Int, margin: Int): Int =
+    (minOf((height * CAR_AT).toInt(), floor - margin) - height / 2).coerceAtLeast(0)
+
+/**
+ * Перенести опорную точку карты на [offsetY] пикселей ниже середины экрана.
+ * Картинка при этом не сдвигается: прыжок посреди дороги сбивал бы с толку.
+ */
+fun MapView.shiftCenter(offsetY: Int) {
+    if (mapCenterOffsetY == offsetY) return
+    val pivot = projection.unrotateAndScalePoint(width / 2, height / 2 + offsetY, null)
+    val at = projection.fromPixels(pivot.x, pivot.y)
+    setMapCenterOffset(0, offsetY)
+    if (height > 0) controller.setCenter(at)
+}
+
 /** Дальше этого между двумя точками машина не едет, а сразу встаёт на место. */
 private const val JUMP_M = 500.0
 
@@ -263,6 +285,8 @@ fun StationMap(
     me: Location?,
     follow: Boolean,
     driving: Boolean,
+    /** На сколько пикселей ниже середины экрана машина в поездке. */
+    carOffset: Int,
     route: Route?,
     /** Сколько заряда останется в этом месте; null — заряд или место неизвестны. */
     arrivalAt: ((LatLng) -> Arrival)?,
@@ -282,6 +306,9 @@ fun StationMap(
     LaunchedEffect(driving) {
         meOverlay.headingUp = driving
         if (!driving) mapView.mapOrientation = 0f
+    }
+    LaunchedEffect(driving, follow, carOffset) {
+        if (!driving) mapView.shiftCenter(0) else if (follow) mapView.shiftCenter(carOffset)
     }
     DisposableEffect(driving) {
         // Навигатор с погасшим экраном бесполезен, а GPS без экрана мы не держим.

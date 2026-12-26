@@ -15,14 +15,14 @@ import com.chargekg.app.data.Prefs
 import com.chargekg.app.data.Station
 import com.chargekg.app.data.StationsState
 import com.chargekg.app.data.ThemeMode
+import com.chargekg.app.domain.DRIVE_SPEED
 import com.chargekg.app.domain.Filters
+import com.chargekg.app.domain.HeadingTracker
 import com.chargekg.app.domain.LatLng
 import com.chargekg.app.domain.Reach
 import com.chargekg.app.domain.Route
 import com.chargekg.app.domain.TRIP_END_MS
-import com.chargekg.app.domain.DRIVE_SPEED
 import com.chargekg.app.domain.TripDetector
-import com.chargekg.app.domain.heading
 import com.chargekg.app.domain.metersBetween
 import com.chargekg.app.util.NavApp
 import kotlinx.coroutines.CancellationException
@@ -38,7 +38,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
-import kotlin.math.roundToInt
 
 /** Точка отсчёта для списка ближайших: место человека или центр карты. */
 data class Anchor(val lat: Double, val lng: Double, val fromUser: Boolean)
@@ -90,8 +89,8 @@ private const val OFF_ROUTE_M = 60.0
 /** Чаще маршрут не перестраиваем. */
 private const val REROUTE_MS = 10_000L
 
-/** Медленнее этого (м/с) курс GPS случаен, и дорогу по нему не строим. */
-private const val HEADING_SPEED = 3f
+/** Едем против линии столько — значит, она ведёт назад, и дорога нужна новая. */
+private const val AGAINST_MS = 3_000L
 
 /** Как часто в поездке узнаём занятость станции: у самой сети и у сервера. */
 private const val LIVE_MS = 60_000L
@@ -132,6 +131,8 @@ class MainViewModel(
     val arrived: SharedFlow<Unit> = _arrived.asSharedFlow()
 
     private val trip = TripDetector()
+    private val heading = HeadingTracker()
+    private var againstSince: Long? = null
     private var routeJob: Job? = null
     private var routeAskedAt = 0L
 
@@ -350,10 +351,19 @@ class MainViewModel(
         }
     }
 
-    /** Курс для сервера; на стоянке его нет. */
-    private fun course(here: Location): Int? =
-        if (here.speed < HEADING_SPEED) null
-        else _userLocation.value?.bearing?.let { it.roundToInt() % 360 }
+    /** Курс для сервера: с ним дорога начнётся вперёд, а не разворотом. */
+    private fun course(here: Location): Int? = heading.course(here.elapsedRealtimeNanos / 1_000_000)
+
+    /** Маршрут построили до того, как узнали курс, либо водитель развернулся. */
+    private fun goesBack(drive: Drive, here: Location, now: Long): Boolean {
+        val course = heading.course(now)?.takeIf { heading.moving(now) } ?: return false
+        if (drive.route?.against(here.toLatLng(), course.toFloat()) != true) {
+            againstSince = null
+            return false
+        }
+        val since = againstSince ?: now.also { againstSince = it }
+        return now - since >= AGAINST_MS
+    }
 
     private fun target(): Station? {
         val id = saved.get<String>(KEY_TARGET) ?: return null
@@ -379,7 +389,8 @@ class MainViewModel(
         }
         _drive.value = if (progress == null) drive.copy(leftM = air)
         else drive.copy(leftM = progress.leftM, leftS = progress.leftS)
-        val lost = progress == null || progress.offM > maxOf(OFF_ROUTE_M, here.accuracy.toDouble())
+        val lost = progress == null || progress.offM > maxOf(OFF_ROUTE_M, here.accuracy.toDouble()) ||
+            goesBack(drive, here, now)
         if (lost && mayAsk(now)) if (drive.auto) findStation(here) else askRoute(station, here)
     }
 
@@ -436,14 +447,14 @@ class MainViewModel(
         // Разовый запрос по таймауту отдаёт старую точку — машину, которая
         // уже уехала, она вернула бы назад.
         if (last != null && location.elapsedRealtimeNanos < last.elapsedRealtimeNanos) return
+        heading.onFix(
+            location.toLatLng(), location.elapsedRealtimeNanos / 1_000_000,
+            reported = if (location.hasBearing()) location.bearing else null,
+            speed = if (location.hasSpeed()) location.speed else null,
+            accuracyM = location.accuracy,
+        )
         _userLocation.value = Location(location).apply {
-            bearing = heading(
-                previous = last?.bearing ?: 0f,
-                reported = if (location.hasBearing()) location.bearing else null,
-                speed = location.speed,
-                shiftM = last?.distanceTo(location) ?: 0f,
-                course = last?.bearingTo(location) ?: 0f,
-            )
+            bearing = heading.shown
         }
         container.car.moved(
             location.toLatLng(), location.elapsedRealtimeNanos / 1_000_000, location.speed, location.accuracy,

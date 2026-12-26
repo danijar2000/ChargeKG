@@ -152,12 +152,15 @@
     <string name="car_title">Car charge</string>
     <string name="car_pill_empty">Charge?</string>
     <string name="car_range_short">%1$d km</string>
+    <string name="car_range_about">≈%1$d km</string>
+    <string name="car_dash">The car’s own display shows %1$d km</string>
     <string name="car_range">Enough for about %1$d km</string>
     <string name="car_ask">How much charge do you have?</string>
     <string name="car_live">Live from the car, updates by itself</string>
     <string name="car_charge">Charge</string>
     <string name="car_capacity">Battery capacity</string>
     <string name="car_per_100">Usage per 100 km</string>
+    <string name="car_measured">Usage is measured over your last %1$d km: how much battery the road really took, heating included.</string>
     <string name="car_kwh">%1$d kWh</string>
     <string name="car_manual_hint">Set the charge once: with the app open it goes down as you drive. The app asks again after 12 hours and after a stop at a charger. This data never leaves your device.</string>
     <string name="car_map_hint">The map shows how much charge you would have left at distant stations. Faded ones are out of reach.</string>
@@ -165,7 +168,7 @@
     <string name="car_disconnect">Disconnect the car</string>
     <string name="car_connect">Connect the car</string>
     <string name="car_connect_title">You are in the car</string>
-    <string name="car_connect_hint">The app can read charge and usage by itself. Turn on debugging (ADB) in developer settings: this section usually appears after tapping the version number in system information several times. After you tap “Connect the car”, the car will ask for permission: tick “Always allow” and confirm. The access is broad, so accept only this request, and turn debugging off when you no longer need it. The app only reads charge, usage and mileage.</string>
+    <string name="car_connect_hint">The app can read charge and usage by itself. Turn on debugging (ADB) in developer settings: this section usually appears after tapping the version number in system information several times. After you tap “Connect the car”, the car will ask for permission: tick “Always allow” and confirm. The access is broad, so accept only this request, and turn debugging off when you no longer need it. The app only reads charge, usage, mileage and range.</string>
     <string name="car_link_asking">The car will ask for access: tick “Always allow” and confirm. It will not ask again.</string>
     <string name="car_answer">The car answered: %1$s</string>
     <string name="car_link_off">Debugging is off in the car. Newer firmware turns it off every time the screen restarts. Turn it on in developer settings (ADB, port 5555) and tap again, or set the charge below.</string>

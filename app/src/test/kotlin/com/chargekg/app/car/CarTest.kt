@@ -70,7 +70,7 @@ class CarTest {
         val car = car(trusted = true)
         store(car.port).poll()
         val parts = car.commands.single().removePrefix("shell:").split("; ")
-        assertEquals(4, parts.size)
+        assertEquals(5, parts.size)
         assertTrue(parts.all { Regex("service call autoservice [57] i32 \\d+ i32 -?\\d+").matches(it) })
     }
 
@@ -100,7 +100,7 @@ class CarTest {
         val car = car(trusted = true)
         val good = car.reply
         tables = listOf(CarTable.NEW, CarTable.OLD)
-        car.reply = FakeCar.line(65535).repeat(4) + good
+        car.reply = FakeCar.line(65535).repeat(5) + good
         val store = store(car.port)
         store.poll()
         assertEquals(64.0, store.state.value.percent!!, 0.001)
@@ -116,17 +116,17 @@ class CarTest {
         val names = mapOf(
             "STATISTIC_ELEC_PERCENTAGE" to 1, "STATISTIC_TOTAL_ELEC_CONSUMPTION" to 3, "STATISTIC_TOTAL_MILEAGE" to -4,
         )
-        assertEquals(CarTable(1, CarTable.NEW.remain, 3, -4), CarTable.named { _, name -> names[name] })
+        assertEquals(CarTable(1, CarTable.NEW.remain, 3, -4, CarTable.NEW.range), CarTable.named { _, name -> names[name] })
         assertNull(CarTable.named { _, _ -> null })
     }
 
     @Test
     fun `вместо заряда видно, что ответила машина`() = runBlocking {
         val car = car(trusted = true)
-        car.reply = FakeCar.line(65535).repeat(4)
+        car.reply = FakeCar.line(65535).repeat(5)
         val store = store(car.port)
         store.poll()
-        assertEquals("0000ffff 0000ffff 0000ffff 0000ffff", store.state.value.answer)
+        assertEquals("0000ffff 0000ffff 0000ffff 0000ffff 0000ffff", store.state.value.answer)
         car.reply = "service: Service autoservice does not exist\n"
         store.poll()
         assertEquals("no autoservice", store.state.value.answer)
@@ -149,7 +149,7 @@ class CarTest {
         val car = car(trusted = true)
         val store = store(car.port)
         store.poll()
-        car.reply = FakeCar.line(-10013).repeat(4)
+        car.reply = FakeCar.line(-10013).repeat(5)
         now += 30_000
         store.poll()
         assertEquals(64.0, store.state.value.percent!!, 0.001)
@@ -163,10 +163,28 @@ class CarTest {
     fun `вместо значения машина прислала отказ`() {
         val good = FakeCar.line(64f.toRawBits())
         for (bad in listOf(65535, 1048575, -10013, -10011, (-1f).toRawBits(), Float.NaN.toRawBits(), 0)) {
-            assertNull("$bad", parse(FakeCar.line(bad) + good + good + good))
+            assertNull("$bad", parse(FakeCar.line(bad) + good + good + good + good))
         }
-        assertNull(parse("Result: Parcel(ffffffff 42800000 '....')\n" + good + good + good))
-        assertNull(BydCar.parse(List(4) { "" }))
+        assertNull(parse("Result: Parcel(ffffffff 42800000 '....')\n" + good + good + good + good))
+        assertNull(BydCar.parse(List(5) { "" }))
+    }
+
+    @Test
+    fun `запас хода берётся с приборки, а служебные коды нет`() = runBlocking {
+        val car = car(trusted = true)
+        val store = store(car.port)
+        store.poll()
+        assertEquals(355, store.state.value.dashKm)
+        for (bad in listOf(0, 2046, 65535, 1048575, -10011)) {
+            car.reply = FakeCar.answer(64f, 38.4f, 1_800f, 100_000, range = bad)
+            store.poll()
+            assertNull("$bad", store.state.value.dashKm)
+            assertEquals(64.0, store.state.value.percent!!, 0.001)
+        }
+        car.reply = ""
+        now += 200_000
+        store.poll()
+        assertNull(store.state.value.dashKm)
     }
 
     @Test
@@ -181,17 +199,17 @@ class CarTest {
     fun `отказ по пробегу не прячет заряд`() {
         val good = FakeCar.line(64f.toRawBits())
         for (bad in listOf("Result: Parcel(Error: 0xfffffffffffffffe \"No such file\")\n", "Result: \n")) {
-            assertEquals(64.0, parse(good + good + good + bad)!!.percent, 0.001)
+            assertEquals(64.0, parse(good + good + good + bad + good)!!.percent, 0.001)
         }
         val dump = "Result: Parcel(\n  0x00000000: 00000000 42800000 '......B')\n"
-        assertEquals(64.0, parse(dump + good + good + good)!!.percent, 0.001)
+        assertEquals(64.0, parse(dump + good + good + good + good)!!.percent, 0.001)
     }
 
     @Test
     fun `только что включённую машину переспрашивают`() = runBlocking {
         val car = car(trusted = true)
         val good = car.reply
-        car.reply = FakeCar.line(0).repeat(4)
+        car.reply = FakeCar.line(0).repeat(5)
         val store = store(car.port)
         store.connect()
         assertEquals(CarLink.NO_DATA, store.state.value.link)
